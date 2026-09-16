@@ -1,0 +1,247 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { guidance, GUIDANCE_KEYS } from '../auth-guidance.js';
+
+test('GUIDANCE_KEYS totals exactly 32 (18 + 3 + 10 + 1), no duplicates', () => {
+  // 🔴 A-W3 (impl Phase B Round 1) added `block.legacyCredentialsLogout` —
+  // was 31 (18 + 3 + 9 + 1), now 32 (18 + 3 + 10 + 1); see auth-guidance.js's
+  // header comment for the breakdown.
+  assert.equal(GUIDANCE_KEYS.length, 32);
+  const set = new Set(GUIDANCE_KEYS);
+  assert.equal(set.size, 32, 'no duplicate keys');
+});
+
+test('every GUIDANCE_KEYS entry produces non-empty text for both surfaces', () => {
+  for (const key of GUIDANCE_KEYS) {
+    for (const surface of ['mcp', 'tty']) {
+      const text = guidance(key, surface, {});
+      assert.equal(typeof text, 'string', `${key}/${surface} must return a string`);
+      assert.ok(text.length > 0, `${key}/${surface} must be non-empty`);
+    }
+  }
+});
+
+test('guidance() rejects an invalid surface', () => {
+  assert.throws(() => guidance('case.1', 'web'), /surface/);
+});
+
+test('guidance() rejects an unknown key', () => {
+  assert.throws(() => guidance('case.999', 'mcp'), /unknown key/);
+});
+
+test('surface wording differs for case.1 (tradeos_login vs --setup)', () => {
+  const mcp = guidance('case.1', 'mcp');
+  const tty = guidance('case.1', 'tty');
+  assert.match(mcp, /tradeos_login/);
+  assert.doesNotMatch(mcp, /--setup/);
+  assert.match(tty, /--setup/);
+  assert.doesNotMatch(tty, /tradeos_login/);
+});
+
+test('surface wording differs for case.7 (expired) the same way', () => {
+  const mcp = guidance('case.7', 'mcp');
+  const tty = guidance('case.7', 'tty');
+  assert.match(mcp, /tradeos_login/);
+  assert.match(tty, /--setup/);
+});
+
+test('case.7 variant (key_state_changed / ⑦’) reuses the same key, not a new one', () => {
+  const base = guidance('case.7', 'mcp');
+  const variant = guidance('case.7', 'mcp', { variant: 'key_state_changed' });
+  assert.notEqual(base, variant);
+  assert.match(variant, /他の端末/);
+  // ⑦' must not be a separate GUIDANCE_KEYS entry (W147 / W-A103)
+  assert.ok(!GUIDANCE_KEYS.includes('case.7v'));
+  assert.ok(!GUIDANCE_KEYS.includes('case.7prime'));
+});
+
+test('case.14 and case.16 also carry tty variants', () => {
+  assert.match(guidance('case.14', 'tty'), /--setup/);
+  assert.match(guidance('case.16', 'tty'), /--setup/);
+});
+
+test('entry.busy is the same text as case.12 (⑫ doubles as busy) when no variant is given', () => {
+  assert.equal(guidance('entry.busy', 'mcp'), guidance('case.12', 'mcp'));
+});
+
+// 🔴 R-W5: the default case.12/entry.busy text claims "最長30秒" — true for
+// the short acquireLock() critical sections, but NOT for a whole device/
+// browser-flow attempt in progress (deadline clamped to [60s, 300s] in
+// token-store.js). The 'device_flow' variant must drop that false claim.
+test('R-W5: entry.busy with variant:device_flow does not claim "最長30秒" (device flow can legitimately run up to 5 minutes)', () => {
+  const text = guidance('entry.busy', 'mcp', { variant: 'device_flow' });
+  assert.doesNotMatch(text, /30秒/, 'the device-flow busy message must not promise a 30-second cap it cannot keep');
+  assert.notEqual(text, guidance('case.12', 'mcp'), 'must differ from the generic short-lock busy text');
+});
+
+test('R-W5: case.12 default (no variant / other variants) is unaffected — still "最長30秒"', () => {
+  assert.match(guidance('case.12', 'mcp'), /30秒/);
+  assert.match(guidance('entry.busy', 'mcp', { variant: 'something_else' }), /30秒/);
+});
+
+test('entry.legacy includes the --setup switch hint only when legacyCache is true', () => {
+  const withoutCache = guidance('entry.legacy', 'mcp', { legacyCache: false });
+  const withCache = guidance('entry.legacy', 'mcp', { legacyCache: true });
+  assert.doesNotMatch(withoutCache, /setup/);
+  assert.match(withCache, /setup/);
+});
+
+test('block.consequences ③ vs ③\' depends on canReturnToLegacy', () => {
+  const withReturn = guidance('block.consequences', 'mcp', { canReturnToLegacy: true });
+  const withoutReturn = guidance('block.consequences', 'mcp', { canReturnToLegacy: false });
+  assert.match(withReturn, /tradeos_logout/);
+  assert.match(withoutReturn, /Claude Desktop/);
+});
+
+test('block.consequences always includes the ① rt_* unavailability clause', () => {
+  const text = guidance('block.consequences', 'mcp', { canReturnToLegacy: true });
+  assert.match(text, /rt_\*/);
+});
+
+test('block.consequences identity-named variant substitutes expected/seen', () => {
+  const text = guidance('block.consequences', 'mcp', {
+    canReturnToLegacy: false,
+    identity: { expected: 'my-laptop', seen: 'other-laptop' },
+  });
+  assert.match(text, /my-laptop/);
+  assert.match(text, /other-laptop/);
+});
+
+test('block.consequences identity variant with expected=null reads as "別のアカウント"', () => {
+  const text = guidance('block.consequences', 'mcp', {
+    identity: { expected: null, seen: 'other-laptop' },
+  });
+  assert.match(text, /前回とは別のアカウント/);
+});
+
+test('block.consequences sanitizes control characters and truncates expected/seen to 64 code points', () => {
+  const dirty = `abc\x01\x02${'x'.repeat(100)}`;
+  const text = guidance('block.consequences', 'mcp', {
+    identity: { expected: dirty, seen: 'clean' },
+  });
+  assert.doesNotMatch(text, /\x01/);
+  // sanitized+truncated label should appear, and the full 100-char run should not
+  assert.doesNotMatch(text, new RegExp('x'.repeat(100)));
+});
+
+test('block.confirmContinue differs by surface (mcp: {confirm:true} / tty: y/N)', () => {
+  const mcp = guidance('block.confirmContinue', 'mcp');
+  const tty = guidance('block.confirmContinue', 'tty');
+  assert.match(mcp, /confirm:true/);
+  assert.match(tty, /[yN]/);
+});
+
+test('block.setupLegacyDone has 3 variants sharing one key (success / clear_failed / epoch_failed)', () => {
+  const success = guidance('block.setupLegacyDone', 'tty', { variant: 'success' });
+  const clearFailed = guidance('block.setupLegacyDone', 'tty', { variant: 'clear_failed' });
+  const epochFailed = guidance('block.setupLegacyDone', 'tty', { variant: 'epoch_failed' });
+  assert.notEqual(success, clearFailed);
+  assert.notEqual(success, epochFailed);
+  assert.notEqual(clearFailed, epochFailed);
+});
+
+test('block.identityDetected has a detection-note stage and a response stage', () => {
+  const note = guidance('block.identityDetected', 'mcp', { stage: 'note' });
+  const response = guidance('block.identityDetected', 'mcp', { stage: 'response' });
+  assert.notEqual(note, response);
+  assert.match(response, /tradeos_login/);
+});
+
+// W18 (Round 2): the response-stage re-entry instruction must follow
+// `surface` like every other re-entry instruction in this module (case.14 /
+// case.16 / entry.legacy) — `surface:'tty'` has no `tradeos_login` tool to
+// call, only `--setup`.
+test('W18: block.identityDetected response stage says `--setup` on tty, `tradeos_login` on mcp', () => {
+  const responseTty = guidance('block.identityDetected', 'tty', { stage: 'response' });
+  const responseMcp = guidance('block.identityDetected', 'mcp', { stage: 'response' });
+  assert.match(responseTty, /--setup/);
+  assert.doesNotMatch(responseTty, /tradeos_login/);
+  assert.match(responseMcp, /tradeos_login/);
+  assert.doesNotMatch(responseMcp, /--setup/);
+});
+
+// D2 v2.2 (2026-09-11): GET #7's new 404 not_linked / 409 rekeying codes are
+// case.8 variants — same key, no new GUIDANCE_KEYS entry (W147/W-A103 style).
+test('D2: case.8 has not_linked / rekeying variants sharing the same key, all distinct from the default', () => {
+  const base = guidance('case.8', 'mcp');
+  const notLinked = guidance('case.8', 'mcp', { variant: 'not_linked' });
+  const rekeying = guidance('case.8', 'mcp', { variant: 'rekeying' });
+  assert.notEqual(base, notLinked);
+  assert.notEqual(base, rekeying);
+  assert.notEqual(notLinked, rekeying);
+  assert.match(notLinked, /紐付け/);
+  assert.match(rekeying, /差し替え/);
+  assert.ok(!GUIDANCE_KEYS.includes('case.8v'));
+  assert.ok(!GUIDANCE_KEYS.includes('case.notLinked'));
+  assert.ok(!GUIDANCE_KEYS.includes('case.rekeying'));
+});
+
+test('D2: aux.reissueUncertain is reachable but excluded from GUIDANCE_KEYS (not counted)', () => {
+  assert.ok(!GUIDANCE_KEYS.includes('aux.reissueUncertain'));
+  const text = guidance('aux.reissueUncertain', 'mcp');
+  assert.equal(typeof text, 'string');
+  assert.match(text, /発行されている可能性/);
+});
+
+test('block.placeholder warns about unexpanded config placeholders', () => {
+  assert.match(guidance('block.placeholder', 'mcp'), /プレースホルダ/);
+});
+
+test('X-H10: aux.readyInitFailed is reachable but excluded from GUIDANCE_KEYS (not counted)', () => {
+  assert.ok(!GUIDANCE_KEYS.includes('aux.readyInitFailed'));
+  const text = guidance('aux.readyInitFailed', 'mcp');
+  assert.equal(typeof text, 'string');
+  assert.match(text, /接続確認に失敗/);
+  // surface-independent (no `--setup` / `tradeos_login` framing either way)
+  assert.equal(guidance('aux.readyInitFailed', 'tty'), text);
+});
+
+test('W-N7 / W-R3: aux.grace401Retry is reachable but excluded from GUIDANCE_KEYS (not counted)', () => {
+  assert.ok(!GUIDANCE_KEYS.includes('aux.grace401Retry'));
+  const text = guidance('aux.grace401Retry', 'mcp');
+  assert.equal(typeof text, 'string');
+  assert.match(text, /接続確認中です/);
+  // distinct wording from aux.readyInitFailed — these are two different
+  // concepts (a `done`-appended warning vs. the rejection of the call
+  // itself) and must not collapse into the same text.
+  assert.notEqual(text, guidance('aux.readyInitFailed', 'mcp'));
+  // surface-independent (no `--setup` / `tradeos_login` framing either way)
+  assert.equal(guidance('aux.grace401Retry', 'tty'), text);
+});
+
+test('aux.* keys are reachable but excluded from GUIDANCE_KEYS (not counted)', () => {
+  assert.ok(!GUIDANCE_KEYS.includes('aux.awaitReplaceHeader'));
+  assert.equal(typeof guidance('aux.awaitReplaceHeader', 'mcp'), 'string');
+  assert.match(guidance('aux.awaitReplaceHeader', 'mcp'), /replace_key_id/);
+});
+
+test('aux.awaitReplaceGrace recomputes remaining minutes/seconds from ms', () => {
+  const text = guidance('aux.awaitReplaceGrace', 'mcp', 90_000);
+  assert.match(text, /1 分 30 秒/);
+});
+
+// W26 (Round 3): aux.awaitReplaceHeader / aux.awaitReplaceGrace used to read
+// identically on both surfaces, written entirely from an MCP tool-caller's
+// point of view ("...ユーザーが選ばない限り `replace_key_id` を送らないこと",
+// "`tradeos_login` を `replace_key_id` 付きでやり直せます") — nonsensical for
+// a `--setup` tty user, who never sends a `replace_key_id` parameter at all
+// (they type a number). Pin both surfaces so a future edit cannot silently
+// re-collapse them back to one wording.
+test('W26: aux.awaitReplaceHeader reads naturally on both surfaces (tty: no `replace_key_id` framing / mcp: keeps it)', () => {
+  const tty = guidance('aux.awaitReplaceHeader', 'tty');
+  const mcp = guidance('aux.awaitReplaceHeader', 'mcp');
+  assert.notEqual(tty, mcp);
+  assert.doesNotMatch(tty, /replace_key_id/, 'tty has no `replace_key_id` parameter to send — must not reference it');
+  assert.match(mcp, /replace_key_id/);
+});
+
+test('W26: aux.awaitReplaceGrace tells tty to re-run `--setup`, and mcp to resend `tradeos_login` with `replace_key_id`', () => {
+  const tty = guidance('aux.awaitReplaceGrace', 'tty', { remainingMs: 90_000 });
+  const mcp = guidance('aux.awaitReplaceGrace', 'mcp', { remainingMs: 90_000 });
+  assert.match(tty, /1 分 30 秒/);
+  assert.match(mcp, /1 分 30 秒/);
+  assert.match(tty, /--setup/);
+  assert.doesNotMatch(tty, /replace_key_id/, 'tty has no `replace_key_id` parameter to resend');
+  assert.match(mcp, /tradeos_login/);
+  assert.match(mcp, /replace_key_id/);
+});

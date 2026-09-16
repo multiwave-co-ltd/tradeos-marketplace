@@ -4,15 +4,15 @@
     "name": "MultiWave Co., Ltd."
   },
   "metadata": {
-    "description": "TradeOS — iTRADE backtest & strategy assistant for Claude Code",
-    "version": "0.2.1"
+    "description": "TradeOS — iTRADE backtest & strategy assistant for Claude Code (default: TradeOS login, no password required)",
+    "version": "0.3.0"
   },
   "plugins": [
     {
       "name": "tradeos",
       "source": "./plugins/tradeos",
-      "description": "iTRADE のバックテスト・戦略アシスタント。AI-Strategist で戦略を作り → バックテストで検証 → 本番稼働の状況を参照まで一気通貫。",
-      "version": "0.2.1",
+      "description": "iTRADE のバックテスト・戦略アシスタント（既定は TradeOS ログイン・パスワード不要）。AI-Strategist で戦略を作り → バックテストで検証 → 本番稼働の状況を参照まで一気通貫。",
+      "version": "0.3.0",
       "author": {
         "name": "MultiWave Co., Ltd."
       },
@@ -23,7 +23,8 @@
         "iTRADE",
         "backtesting",
         "AI strategy generation",
-        "MCP"
+        "MCP",
+        "OIDC"
       ]
     }
   ]

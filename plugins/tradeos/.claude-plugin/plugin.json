@@ -1,8 +1,8 @@
 {
   "name": "tradeos",
   "displayName": "TradeOS",
-  "version": "0.2.1",
-  "description": "iTRADE のバックテスト・戦略アシスタントを Claude Code から使うコネクター。AI-Strategist で戦略を作り → バックテストで検証 → 本番稼働の状況を参照まで。",
+  "version": "0.3.0",
+  "description": "iTRADE のバックテスト・戦略アシスタントを Claude Code から使うコネクター（既定は TradeOS ログイン・パスワード不要）。AI-Strategist で戦略を作り → バックテストで検証 → 本番稼働の状況を参照まで。",
   "author": {
     "name": "MultiWave Co., Ltd."
   },
@@ -15,20 +15,21 @@
     "AI strategy generation",
     "backtesting",
     "trading",
-    "MCP"
+    "MCP",
+    "OIDC"
   ],
   "userConfig": {
     "tradeos_username": {
       "type": "string",
-      "title": "iTRADE username",
-      "description": "TradeOS/iTRADE のユーザー名。macOS では Keychain、Windows/Linux では平文ファイルに保存されます。平文保存を避けたい場合は空欄のまま `/tradeos-setup`（トークンのみ保存）を使ってください。",
+      "title": "iTRADE username（従来方式・任意）",
+      "description": "空欄のままにすると TradeOS ログイン（ブラウザ/デバイスコードでのログイン・パスワード不要）で動作します。従来方式（iTRADE のユーザー名・パスワード）を使う場合のみ入力してください。macOS では Keychain、Windows/Linux では平文ファイルに保存されます。平文保存を避けたい場合は空欄のまま `/tradeos-setup` の手順に沿って、ご自身のターミナルで `node ... --setup --legacy` を実行してください。",
       "required": false,
       "default": ""
     },
     "tradeos_password": {
       "type": "string",
-      "title": "iTRADE password",
-      "description": "パスワード。macOS では Keychain に安全に保存。Windows/Linux は平文保存になるため、空欄にして `/tradeos-setup` の利用を推奨（パスワードは保存されず、スコープ付き API キーだけをローカルにキャッシュ）。",
+      "title": "iTRADE password（従来方式・任意）",
+      "description": "空欄のままにすると TradeOS ログインで動作します。従来方式を使う場合のみ入力してください。macOS では Keychain に安全に保存。Windows/Linux は平文保存になるため、空欄にして `/tradeos-setup` の手順に沿って `node ... --setup --legacy` を実行することを推奨（パスワードは保存されず、スコープ付き API キーだけをローカルにキャッシュ）。",
       "sensitive": true,
       "required": false,
       "default": ""

@@ -1,30 +1,52 @@
-// TradeOS MCP Proxy — stdio ↔ Streamable HTTP (no OAuth)
+// TradeOS MCP Proxy — stdio ↔ Streamable HTTP
 // Node.js built-ins only. No npm dependencies required.
-// Usage: node index.js [<USERNAME> <PASSWORD>] | --setup
+//
+// Usage (server, legacy / 従来方式): node index.js <USERNAME> <PASSWORD>
+// Usage (server, TradeOS ログイン / OIDC): node index.js          ← 資格情報を渡さない
+// Usage (interactive setup): node index.js --setup [--legacy]
 //
 // 🔴 This file is DERIVED from mcpb/tradeos-mcp-client/server/index.js in the
-// atras-j-jdk21 repo. The multiplexer logic must stay byte-identical between the
-// two; only the credential resolution and the --setup flow below differ. There is
-// no sync script, so re-derive rather than hand-editing when the .mcpb changes.
+// atras-j-jdk21 repo (docs/proposals/mcp-client-tradeos-oidc-auth-spec.md §5 #7 /
+// impl-blueprint.md §1.3 G6). The multiplexer + OIDC wiring logic below is
+// intentionally byte-for-byte the SAME shape as the `.mcpb` build — the ONLY
+// differences are:
+//   (a) credential resolution (argv > CLAUDE_PLUGIN_OPTION_* > plain env,
+//       vs. the `.mcpb`'s argv-only resolution — Claude Desktop has no other
+//       source), and
+//   (b) the `--setup` / `--setup --legacy` interactive CLI entry point, which
+//       has no equivalent in `.mcpb` (Claude Desktop has no CLI).
+// There is no sync script, so re-derive rather than hand-editing when the
+// `.mcpb` index.js changes. The 12 modules imported below (oidc.js through
+// handshake.js) ARE byte-identical with the `.mcpb` build — see
+// impl-blueprint.md §1.1 "バイト一致対象は 12 本" — and are verified by
+// `test/shared-cmp.test.mjs`. Never hand-edit them here; copy over the
+// `.mcpb` originals instead.
 //
 // Phase C (multiplexer): fronts TWO upstreams behind a single stdio server —
-// BD (backtest, bd01) and RT (realtrade read-only, rt01). A .mcpb package is
-// one process with one `server.command`, so "register two servers" is not
-// expressible; multiplexing has to live here. See design spec §5.2 and
+// BD (backtest, bd01) and RT (realtrade read-only, rt01). A single process
+// with one `command` line cannot register two MCP servers, so multiplexing
+// has to live here. See design spec §5.2 and
 // docs/proposals/tradeos-mcpb-rt-multiplexer-spec.md.
 //
 // Routing (spec §4.3):
 //   initialize / notifications/initialized  -> BD only (BD is primary; the
 //                                              handshake is cached and replayed
 //                                              to RT on first RT use)
-//   tools/list                              -> fan out to BD + RT, merge
+//   tools/list                              -> fan out to BD + RT, merge,
+//                                              always add the 3 local tools
 //   tools/call with a name starting "rt_"   -> RT
+//   tools/call for a local tool             -> handled here (never forwarded)
 //   everything else                         -> BD (fail-safe default)
 //
-// Upstream URLs are compile-time constants (D3) so end users manage exactly one
-// credential set. The password is used ONLY to mint scoped API keys over HTTPS;
-// it is never written to disk, never logged, and never attached to an MCP
-// request.
+// 🔴 This file is WIRING ONLY (docs/proposals/mcp-client-tradeos-oidc-auth-spec.md
+// §5 #1 / #7). It is the ONLY module that:
+//   - reads environment variables (D-10 / A-64 / W-A28)
+//   - resolves plugin-specific credential sources (argv / CLAUDE_PLUGIN_OPTION_* / env)
+//   - assembles the key providers (`createOidcProvider` の 3 パスはここだけ)
+//   - substitutes `UPSTREAMS.bd.mcpUrl` (before the derive loop — A-90)
+//   - dispatches `--setup` / `--setup --legacy`
+// Every policy decision lives in the modules it wires together; a 401 verdict,
+// for instance, comes from `provider.on401()` and is only *executed* here.
 //
 // 🔴 The key minted for RT carries scope='rt', which under the single-scope ADR
 // is the ONE RT scope covering read + all mutation. Today it is read-only purely
@@ -32,9 +54,10 @@
 // release procedure that must accompany the mutation WAR.
 
 import { createInterface } from 'node:readline';
+import { Writable } from 'node:stream';
 import { request as httpReq } from 'node:http';
 import { request as httpsReq } from 'node:https';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import {
   mkdirSync,
@@ -45,12 +68,80 @@ import {
 } from 'node:fs';
 
 import { RT_TOOLS_FALLBACK, RT_TOOL_PREFIX } from './rt-tools.js';
+import {
+  BD_TOOLS_FALLBACK,
+  BD_INSTRUCTIONS_FALLBACK,
+  BD_CAPABILITIES_FALLBACK,
+  BD_PROTOCOL_VERSION,
+  BD_SNAPSHOT_META,
+} from './bd-tools.js';
+import { PLUGIN_VERSION } from './version.js';
+import { decideMode } from './auth-mode.js';
+import { guidance } from './auth-guidance.js';
+import { createTokenStore, bumpEpochFile } from './token-store.js';
+import { createLegacyProvider, createOidcProvider, clearOidcCache } from './key-providers.js';
+import { createOidcClient, KNOWN_OIDC_ERROR_CODES } from './oidc.js';
+import { createTradeosApi, KNOWN_API_ERROR_CODES } from './tradeos-api.js';
+import { createLoginFlow } from './login-flow.js';
+import { createLocalTools } from './local-tools.js';
+import { createHandshake, mergeToolLists, bdToolsForFailure } from './handshake.js';
 
-// ── Credential resolution: argv > plugin-option env > plain env ───────────
-// (Claude Code plugin variant. The .mcpb variant takes argv only.)
+const LOG = '[tradeos-mcp-proxy]';
+const VERSION = PLUGIN_VERSION;   // D-12 / D-13: this build's effective version.
+
+// --- Cache layout ----------------------------------------------------------
+// 🔴 §5 #1 / W-A97: the three OIDC paths are fixed here and nowhere else
+// (this is one of the two places allowed to build providers — the other is
+// the `.mcpb` index.js. `--setup` reuses these SAME three paths, never a
+// fourth one of its own).
+
+const CACHE_DIR = join(homedir(), '.tradeos');
+const OIDC_CACHE_FILE = join(CACHE_DIR, 'oidc-apikey');
+const OIDC_KEYMETA_FILE = join(CACHE_DIR, 'oidc-keymeta.json');
+const OIDC_GATE_FILE = join(CACHE_DIR, 'oidc-gate.json');
+const LEGACY_BD_CACHE_FILE = join(CACHE_DIR, 'apikey');
+const LEGACY_RT_CACHE_FILE = join(CACHE_DIR, 'rt-apikey');
+
+function fileNonEmpty(path) {
+  try {
+    return readFileSync(path, 'utf8').trim() !== '';
+  } catch {
+    return false;
+  }
+}
+
+// --- Credential resolution: argv > CLAUDE_PLUGIN_OPTION_* env > plain env --
+// (Claude Code plugin variant. The `.mcpb` variant takes argv only, since
+// Claude Desktop has no other credential source — see the `.mcpb` index.js
+// header for why `legacyCacheExists` is always false there but not here.)
+//
+// `--setup` / `--legacy` are flags, not credential positionals: they are
+// stripped before USERNAME/PASSWORD are read off the remaining argv.
+
 const rawArgs = process.argv.slice(2);
 const SETUP_MODE = rawArgs.includes('--setup');
-const positional = rawArgs.filter((a) => !a.startsWith('-'));
+const LEGACY_FLAG = rawArgs.includes('--legacy');
+// 🔴 W22: an unrecognized `--`-style option (e.g. a typo like `--setu`) must
+// fail loud, not fall through to `positional` below and get silently read as
+// USERNAME — that used to produce a confusing "login failed" instead of a
+// legible "you typo'd the flag". Scoped to `--`-prefixed tokens specifically
+// (NOT every `-`-leading token) so it does not re-introduce the W15 bug this
+// sits next to: a single-dash credential like `-bob` must still fall through
+// to `positional` as a real username, per the W15 comment below.
+const UNKNOWN_FLAGS = rawArgs.filter((a) => a.startsWith('--') && a !== '--setup' && a !== '--legacy');
+if (UNKNOWN_FLAGS.length > 0) {
+  process.stderr.write(`${LOG} 不明なオプション: ${UNKNOWN_FLAGS.join(' ')}（使えるのは --setup / --legacy）\n`);
+  process.exit(1);
+}
+// 🔴 W15: only strip the two KNOWN flags — `--setup` / `--legacy` — rather
+// than every token that starts with `-`. The old `!a.startsWith('-')` filter
+// silently dropped a `-`-leading username/password (e.g. `-bob`) instead of
+// treating it as a positional credential, shifting PASSWORD into the
+// USERNAME slot and leaving PASSWORD empty (a `.mcpb` build takes
+// `process.argv[2]`/`[3]` directly with no such filtering — see the header
+// comment above — so this asymmetry was plugin-only).
+const positional = rawArgs.filter((a) => a !== '--setup' && a !== '--legacy');
+
 const USERNAME = positional[0]
   || process.env.CLAUDE_PLUGIN_OPTION_TRADEOS_USERNAME
   || process.env.TRADEOS_USERNAME
@@ -60,19 +151,142 @@ const PASSWORD = positional[1]
   || process.env.TRADEOS_PASSWORD
   || '';
 
-// --- F7: TLS certificate verification -------------------------------------
-// The bootstrap requests carry the PASSWORD, so an unverified TLS connection
-// would let a network MITM present a rogue certificate and steal the
+// --- D-1: auth mode --------------------------------------------------------
+// 🔴 Unlike the `.mcpb` build, `legacyCacheExists` here is a REAL measurement
+// (A-105 / A-106): this distribution DOES have a `--setup` entry point and a
+// "method 1" population (a cached BD key with no credentials configured), so
+// the MCP-server-startup mode decision must be able to fall back to it.
+//
+// 🔴 R-H66 / A-108: this flag is ONLY for the server-startup decision below.
+// `runSetup()` computes its OWN, separate `decideMode()` call with BOTH cache
+// flags forced to `false` — see runSetup() for why.
+
+const IS_PLUGIN_BUILD = true;
+const oidcCacheExists = fileNonEmpty(OIDC_CACHE_FILE);
+const legacyKeyPresent = fileNonEmpty(LEGACY_BD_CACHE_FILE);
+const legacyCacheExists = IS_PLUGIN_BUILD ? legacyKeyPresent : false;
+const canReturnToLegacy = IS_PLUGIN_BUILD && legacyKeyPresent; // P-60
+
+// 🔴 The hint is cosmetic (it only shows up in `tradeos_auth_status`), but it
+// has to be honest about WHERE the credentials came from: in the `.mcpb` they
+// are argv values substituted from `user_config`, whereas here they may come
+// from a plugin option OR a plain env var. `decideMode` treats the hint as
+// opaque and cosmetic (auth-mode.js docstring), so a single 'plugin-option'
+// label for all three sources is the same simplification the `.mcpb` build
+// already makes for its own single source.
+const modeDecision = decideMode(
+  { username: USERNAME, password: PASSWORD, oidcCacheExists, legacyCacheExists },
+  IS_PLUGIN_BUILD ? 'plugin-option' : 'argv',
+);
+
+if (modeDecision.error) {
+  // 🔴 fail-closed (W105). Never guess a mode when the configuration is
+  // half-filled: guessing legacy would fire a doomed key issuance every start.
+  process.stderr.write(`${LOG} 設定エラー: ${modeDecision.error}\n`);
+  process.exit(1);
+}
+
+const MODE = modeDecision.mode;
+const MODE_SOURCE = modeDecision.modeSource;
+const PLACEHOLDER_UNEXPANDED = !!modeDecision.placeholderUnexpanded;
+const IS_OIDC = MODE === 'oidc';
+const CREDENTIALS_PRESENT = MODE === 'legacy' && MODE_SOURCE !== 'legacy-cache';
+
+if (PLACEHOLDER_UNEXPANDED) {
+  process.stderr.write(`${LOG} WARNING: ${guidance('block.placeholder', 'mcp')}\n`);
+}
+
+// --- TLS certificate verification ------------------------------------------
+// The legacy bootstrap requests carry the PASSWORD, so an unverified TLS
+// connection would let a network MITM present a rogue certificate and steal the
 // credentials. Verify server certificates by DEFAULT.
+//
+// 🔴 D-10 / A-7: the OIDC leg gets its OWN switch. An access_token is stronger
+// than an api_key, so `TRADEOS_ALLOW_SELF_SIGNED` must not silently widen it.
 const ALLOW_SELF_SIGNED = process.env.TRADEOS_ALLOW_SELF_SIGNED === 'true';
 const REJECT_UNAUTHORIZED = !ALLOW_SELF_SIGNED;
 if (ALLOW_SELF_SIGNED) {
-  process.stderr.write('[tradeos-mcp-proxy] WARNING: TLS certificate verification is DISABLED '
+  process.stderr.write(`${LOG} WARNING: TLS certificate verification is DISABLED `
     + '(TRADEOS_ALLOW_SELF_SIGNED=true). Your password could be intercepted on an untrusted '
     + 'network. Use only against a trusted dev server.\n');
 }
 
-const CACHE_DIR = join(homedir(), '.tradeos');
+const OIDC_ALLOW_SELF_SIGNED = process.env.TRADEOS_OIDC_ALLOW_SELF_SIGNED === 'true';
+const OIDC_REJECT_UNAUTHORIZED = !OIDC_ALLOW_SELF_SIGNED;
+if (OIDC_ALLOW_SELF_SIGNED) {
+  process.stderr.write(`${LOG} WARNING: TLS certificate verification is DISABLED for the TradeOS `
+    + 'login leg (TRADEOS_OIDC_ALLOW_SELF_SIGNED=true). トークン・API キーが傍受されうるため、'
+    + '信頼できる開発サーバー以外では使わないでください。\n');
+}
+
+// --- D-2 / D-10: OIDC endpoints and flow -----------------------------------
+
+const DEFAULT_ISSUER = 'https://auth.tradeos.tokyo/realms/tradeos';
+const DEFAULT_API_BASE = 'https://tradeos.tokyo/api/v1';
+
+const OIDC_ISSUER = (process.env.TRADEOS_OIDC_ISSUER || '').trim() || DEFAULT_ISSUER;
+if (IS_OIDC && !OIDC_ISSUER.startsWith('https://')) {
+  // R-M1: an http issuer would hand the authorization code to the network.
+  process.stderr.write(`${LOG} 設定エラー: TRADEOS_OIDC_ISSUER は https でなければなりません。\n`);
+  process.exit(1);
+}
+const TRADEOS_API_BASE = (process.env.TRADEOS_API_BASE || '').trim() || DEFAULT_API_BASE;
+
+// 🔴 D-2 / A-68: the `.mcpb` supplies `browser` through manifest
+// server.mcp_config.env; `plugin.json`'s `mcpServers` is a bare string
+// reference to `.mcp.json` with no place to put an env block (spec §4.2 D-2),
+// so this build has NO env to set and always falls through to the shared
+// fallback `device`.
+const FLOW_ENV = (process.env.TRADEOS_OIDC_FLOW || '').trim();
+let OIDC_FLOW = 'device';
+if (FLOW_ENV === 'browser' || FLOW_ENV === 'device') {
+  OIDC_FLOW = FLOW_ENV;
+} else if (FLOW_ENV) {
+  process.stderr.write(`${LOG} WARNING: TRADEOS_OIDC_FLOW="${FLOW_ENV}" は不正です（browser / device）。device を使います。\n`);
+}
+
+// D-13: `tradeos-mcp-client/<version> (auth=oidc-device | oidc-browser | legacy)`
+const USER_AGENT = `tradeos-mcp-client/${VERSION} (auth=${IS_OIDC ? `oidc-${OIDC_FLOW}` : 'legacy'})`;
+
+// --- D-10: TRADEOS_BD_MCP_URL (loopback only, OIDC only) --------------------
+// 🔴 The point of this env is the ⑥ local e2e: a key minted against a local API
+// base must reach a LOCAL atrasbtmcp. Allowing an arbitrary host would let
+// whoever controls the environment redirect an api_key. Prefix matching is not
+// enough — `127.0.0.1.evil.example` and `127.0.0.1@evil.example` both start
+// with the loopback literal (R-W53).
+
+function validateBdMcpUrl(value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return { error: 'URL として解釈できません' };
+  }
+  if (url.username || url.password) return { error: 'ユーザー情報 (user:pass@) を含む URL は受理できません' };
+  if (url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') {
+    return { error: 'ホストは 127.0.0.1 または localhost に完全一致する必要があります' };
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return { error: 'http / https 以外のスキームは受理できません' };
+  }
+  return { url };
+}
+
+const BD_MCP_URL_ENV = (process.env.TRADEOS_BD_MCP_URL || '').trim();
+let bdMcpUrlOverride = null;
+if (BD_MCP_URL_ENV) {
+  if (!IS_OIDC) {
+    // W37 / A-88: never let an env change where a legacy api_key is sent.
+    process.stderr.write(`${LOG} WARNING: TRADEOS_BD_MCP_URL は従来方式（ユーザー名/パスワード）では無視されます。\n`);
+  } else {
+    const verdict = validateBdMcpUrl(BD_MCP_URL_ENV);
+    if (verdict.error) {
+      process.stderr.write(`${LOG} 設定エラー: TRADEOS_BD_MCP_URL が不正です（${verdict.error}）。\n`);
+      process.exit(1);
+    }
+    bdMcpUrlOverride = verdict.url;
+  }
+}
 
 // --- Upstreams -------------------------------------------------------------
 // Everything that used to be a module-scope singleton (url / apiKey / sessionId
@@ -87,7 +301,7 @@ const UPSTREAMS = {
     mcpUrl: 'https://bd01.atrasweb.com/atras.product.atrasbtmcp/mcp',
     keyUrl: 'https://bd01.atrasweb.com/atras.product.atrasbtweb/Services/GenerateProductApiKey',
     keyBody: () => ({ username: USERNAME, password: PASSWORD }),
-    cacheFile: join(CACHE_DIR, 'apikey'),
+    cacheFile: LEGACY_BD_CACHE_FILE,
     connectMs: 10_000,
     totalMs: 120_000,   // BD tools can legitimately take minutes-ish; see spec §4.4
   },
@@ -100,11 +314,16 @@ const UPSTREAMS = {
     // spec §7.2 stays a single constant instead of forking per client version.
     // Generation gating is done by rotating the `tier` value, not the label.
     keyBody: () => ({ username: USERNAME, password: PASSWORD, tier: 'rt-full', label: 'TradeOS client' }),
-    cacheFile: join(CACHE_DIR, 'rt-apikey'),
+    cacheFile: LEGACY_RT_CACHE_FILE,
     connectMs: 10_000,
     totalMs: 30_000,
   },
 };
+
+// 🔴 A-90: substitute BEFORE the derive loop. Rewriting `mcpUrl` afterwards
+// would leave `url` / `doRequest` pointing at BD01 while only the stderr banner
+// showed the override — a false green.
+if (bdMcpUrlOverride) UPSTREAMS.bd.mcpUrl = bdMcpUrlOverride.href;
 
 for (const up of Object.values(UPSTREAMS)) {
   const u = new URL(up.mcpUrl);
@@ -113,10 +332,10 @@ for (const up of Object.values(UPSTREAMS)) {
   up.doRequest = up.isHttps ? httpsReq : httpReq;
   up.apiKey = null;
   up.sessionId = null;
-  up.issuingPromise = null;
   up.reinitPromise = null;
   up.initPromise = null;
   up.initialized = false;
+  // 🔴 A-109: `keyIssue` stays on `up` — rtGate reads and writes it.
   up.keyIssue = { failed: false, kind: null };
 }
 
@@ -126,46 +345,24 @@ for (const up of Object.values(UPSTREAMS)) {
 // impossible.
 const SHARED = { lastInitialize: null, lastInitialized: null };
 
-const FAN_OUT_DEADLINE_MS = 8_000;   // tools/list RT leg (warm path; see ensureRtInit eager start)
+const FAN_OUT_DEADLINE_MS = 8_000;   // tools/list RT leg (warm path; see ensureUpstreamInit eager start)
 
-// --- Local API key cache ---------------------------------------------------
-
-function readCachedKey(up) {
-  try {
-    const key = readFileSync(up.cacheFile, 'utf8').trim();
-    return key || null;
-  } catch {
-    return null;
-  }
-}
-
-function writeCachedKey(up, key) {
-  try {
-    mkdirSync(CACHE_DIR, { recursive: true, mode: 0o700 });
-    writeFileSync(up.cacheFile, key, { mode: 0o600 });
-    // writeFileSync's mode can be widened by umask on some platforms —
-    // enforce the restrictive permissions explicitly.
-    chmodSync(up.cacheFile, 0o600);
-    chmodSync(CACHE_DIR, 0o700);
-  } catch (err) {
-    process.stderr.write(`[tradeos-mcp-proxy] Warning: failed to cache ${up.label} API key locally: ${err.message}\n`);
-  }
-}
-
-function clearCachedKey(up) {
-  try {
-    unlinkSync(up.cacheFile);
-  } catch {
-    // Nothing to clear — ignore.
-  }
-}
+// 🔴 N-W4: the eager ensureUpstreamInit(bd) that fires right after `done`
+// (login-flow.js's fireReadyEffects()) replays BOTH `initialize` AND
+// `notifications/initialized` with NO deadlineMs override, so it inherits
+// BD's full up.totalMs (120_000) TWICE — a genuinely unreachable BD could
+// hold the `tradeos_login` MCP response open for ~240s. This call is
+// best-effort (X-H10: its failure is swallowed and just appended as a
+// warning to `done`'s message) — it should fail fast and let the ordinary
+// pre-await guard on the next real BD tool call retry with the full budget.
+const EAGER_INIT_DEADLINE_MS = 10_000;
 
 // --- rtGate: is it OK to (re)mint an RT key, and how do we explain failures --
 //
 // The server-side issuance endpoint locks a username out after 5 failed
 // attempts in 15 minutes. A BT-only user (no RT01 account, or a different RT01
 // password) fails EVERY time, so without a cross-process memory we would burn
-// one attempt per Claude Desktop start and lock them out during a single
+// one attempt per Claude Code start and lock them out during a single
 // troubleshooting session. An in-process flag is not enough for that — hence
 // the file.
 
@@ -218,7 +415,8 @@ const rtGate = {
   noteFailure(up, kind) {
     if (up.id !== 'rt') return;
     // A transport blip must not put RT to sleep — only authoritative refusals
-    // are worth remembering.
+    // are worth remembering. 🔴 A-23: the existing kind filter already ignores
+    // AUTH_MODE_OIDC, so D-9 needs no change here.
     if (kind !== 'KEY_AUTH' && kind !== 'KEY_BAD_TIER') return;
     up.keyIssue = { failed: true, kind };
     if (kind === 'KEY_AUTH') writeBackoff();
@@ -237,6 +435,9 @@ const rtGate = {
         return 'TradeOS クライアントの更新が必要です。最新版をインストールしてください。';
       case 'MCP_DENIED':
         return 'リアルトレード機能のご利用には対応プランのご契約が必要です。';
+      case 'AUTH_MODE_OIDC':
+        // D-9 ①: OIDC の BT アカウントと legacy の RT 実口座は D5 前は別人格。
+        return 'リアルトレードは従来方式（ユーザー名/パスワード設定）でのみ利用できます。';
       default:
         return 'リアルトレード情報の取得に失敗しました。しばらくしてから再度お試しください。';
     }
@@ -250,93 +451,172 @@ class UpstreamError extends Error {
   }
 }
 
-// --- Key issuance ----------------------------------------------------------
+function errKind(err) {
+  if (err instanceof UpstreamError) return err.kind;
+  // KeyProviderError / TokenStoreError carry `code`.
+  if (err && typeof err.code === 'string') return err.code;
+  return 'TRANSPORT';
+}
 
-function issueApiKey(up) {
-  const issueUrl = new URL(up.keyUrl);
-  const issueIsHttps = issueUrl.protocol === 'https:';
-  const issueDoRequest = issueIsHttps ? httpsReq : httpReq;
-  const body = JSON.stringify(up.keyBody());
+// --- Key providers ---------------------------------------------------------
+// 🔴 §5 #1 / W-A97: the ONLY place providers are assembled (the `--setup
+// --legacy` flow below builds its own one-off legacy providers bound to
+// interactively-entered credentials, but through this SAME factory function).
 
+// The legacy issuance transport has to honour TRADEOS_ALLOW_SELF_SIGNED, which
+// key-providers.js cannot read (env is ours alone), so we inject it.
+function legacyIssueRequest({ url, method, headers, body, timeoutMs = 10_000 }) {
   return new Promise((resolve, reject) => {
-    const req = issueDoRequest(
+    const u = new URL(url);
+    const isHttps = u.protocol === 'https:';
+    const doRequest = isHttps ? httpsReq : httpReq;
+    const req = doRequest(
       {
-        hostname: issueUrl.hostname,
-        port: issueUrl.port || (issueIsHttps ? 443 : 80),
-        path: issueUrl.pathname,
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(body),
-          Accept: 'application/json',
-        },
+        hostname: u.hostname,
+        port: u.port || (isHttps ? 443 : 80),
+        path: u.pathname + u.search,
+        method,
+        headers: { ...headers, 'User-Agent': USER_AGENT },
         rejectUnauthorized: REJECT_UNAUTHORIZED,
       },
       (res) => {
         let raw = '';
         res.on('data', (c) => { raw += c; });
-        res.on('end', () => {
-          if (res.statusCode !== 200) {
-            // 403 from this endpoint means the server refused our `tier` value,
-            // i.e. THIS CLIENT IS OUT OF DATE — a completely different problem
-            // from bad credentials, and it must not be reported as one.
-            const kind = res.statusCode === 403 ? 'KEY_BAD_TIER' : 'KEY_AUTH';
-            reject(new UpstreamError(kind,
-              `${up.label} key issuance failed (HTTP ${res.statusCode}): ${raw.slice(0, 200)}`));
-            return;
-          }
-          try {
-            const parsed = JSON.parse(raw);
-            if (!parsed.api_key) {
-              reject(new UpstreamError('KEY_AUTH', `${up.label} key issuance response missing api_key`));
-              return;
-            }
-            resolve(parsed.api_key);
-          } catch (err) {
-            reject(new UpstreamError('KEY_AUTH',
-              `${up.label} key issuance response was not valid JSON: ${err.message}`));
-          }
-        });
-        res.on('error', (e) => reject(new UpstreamError('TRANSPORT', e.message)));
+        res.on('end', () => resolve({ statusCode: res.statusCode, headers: res.headers, body: raw }));
+        res.on('error', (e) => reject(e));
       },
     );
-    req.setTimeout(up.connectMs);
-    req.on('timeout', () => req.destroy(new UpstreamError('TRANSPORT', `${up.label} key issuance timed out`)));
-    req.on('error', (err) => reject(err instanceof UpstreamError
-      ? err
-      : new UpstreamError('TRANSPORT', `${up.label} key issuance HTTP error: ${err.message}`)));
-    req.write(body);
+    req.setTimeout(timeoutMs);
+    req.on('timeout', () => req.destroy(new Error('request timed out')));
+    req.on('error', (err) => reject(err));
+    if (body != null) req.write(body);
     req.end();
   });
 }
 
+const bdLegacyProvider = createLegacyProvider({
+  id: 'bd',
+  up: UPSTREAMS.bd,
+  keyUrl: UPSTREAMS.bd.keyUrl,
+  keyBody: UPSTREAMS.bd.keyBody,
+  credentialsPresent: CREDENTIALS_PRESENT,
+  cacheFile: LEGACY_BD_CACHE_FILE,
+  rtGate,
+  request: legacyIssueRequest,
+});
+
+const bdOidcProvider = createOidcProvider({
+  id: 'bd',
+  up: UPSTREAMS.bd,
+  cacheFile: OIDC_CACHE_FILE,
+  keymetaFile: OIDC_KEYMETA_FILE,
+  gateFile: OIDC_GATE_FILE,
+});
+
+const rtLegacyProvider = createLegacyProvider({
+  id: 'rt',
+  up: UPSTREAMS.rt,
+  keyUrl: UPSTREAMS.rt.keyUrl,
+  keyBody: UPSTREAMS.rt.keyBody,
+  credentialsPresent: CREDENTIALS_PRESENT,
+  cacheFile: LEGACY_RT_CACHE_FILE,
+  rtGate,
+  request: legacyIssueRequest,
+});
+
+const providers = {
+  bd: IS_OIDC ? bdOidcProvider : bdLegacyProvider,
+  rt: rtLegacyProvider,
+};
+const providerKind = { bd: IS_OIDC ? 'oidc' : 'legacy', rt: 'legacy' };
+
+// --- OIDC login machinery --------------------------------------------------
+//
+// 🔴 `oidcClient` / `tradeosApiClient` are named (rather than inlined into the
+// `createLoginFlow(...)` call, as the `.mcpb` build does) so that `runSetup()`
+// below can build a SECOND, `--setup`-specific `loginFlow` that shares the
+// same IdP/API clients but a different `mode` — see runSetup() for why a
+// second instance is required (R-H66 / A-108: the server-startup `mode` may
+// be 'legacy' via `legacy-cache` while `--setup`'s default must still reach
+// OIDC).
+
+const oidcClient = createOidcClient({
+  issuer: OIDC_ISSUER,
+  rejectUnauthorized: OIDC_REJECT_UNAUTHORIZED,
+  userAgent: USER_AGENT,
+});
+
+const tradeosApiClient = createTradeosApi({
+  apiBase: TRADEOS_API_BASE,
+  rejectUnauthorized: OIDC_REJECT_UNAUTHORIZED,
+  userAgent: USER_AGENT,
+  connectMs: 10_000,
+  totalMs: 30_000,
+});
+
+const tokenStore = createTokenStore({ dir: CACHE_DIR });
+
+const loginFlow = createLoginFlow({
+  oidc: oidcClient,
+  tradeosApi: tradeosApiClient,
+  tokenStore,
+  keyProvider: providers.bd,
+  guidance,
+  dir: CACHE_DIR,
+  flow: OIDC_FLOW,
+  mode: MODE,
+  modeSource: MODE_SOURCE,
+  legacyKeyPresent,
+  canReturnToLegacy,
+  hostname: hostname(),
+  // 🔴 A-H1 (impl Phase B Round 1, mirrored from the .mcpb build): without
+  // these, login-flow.js's fireReadyEffects() is a no-op — the eager BD
+  // ensureUpstreamInit() never fires and the two `list_changed` notifications
+  // never reach the client after a real login. Both are function
+  // DECLARATIONS below (hoisted), so referencing them here is safe.
+  emit,
+  // 🔴 N-W4: short, injectable deadline — see EAGER_INIT_DEADLINE_MS above.
+  // Every OTHER caller of ensureUpstreamInit(UPSTREAMS.bd) in this file
+  // (the real pre-await guards on actual tool calls) intentionally keeps the
+  // full up.totalMs budget; only this eager, best-effort warm-up shortens it.
+  ensureUpstreamInit: () => ensureUpstreamInit(UPSTREAMS.bd, { deadlineMs: EAGER_INIT_DEADLINE_MS }),
+});
+
+const envInfo = {
+  mode: MODE,
+  modeSource: MODE_SOURCE,
+  placeholderUnexpanded: PLACEHOLDER_UNEXPANDED,
+  bdMcpUrlOverride: bdMcpUrlOverride
+    ? {
+      host: bdMcpUrlOverride.hostname,
+      port: bdMcpUrlOverride.port,
+      protocol: bdMcpUrlOverride.protocol,
+    }
+    : null,
+};
+
+// --- Key access ------------------------------------------------------------
+
 async function ensureApiKey(up) {
   if (up.apiKey) return up.apiKey;
-  if (!rtGate.shouldAttemptIssue(up)) {
-    throw new UpstreamError(up.keyIssue.kind || 'KEY_AUTH',
-      `${up.label} key issuance suppressed (recent authoritative failure)`);
+  const provider = providers[up.id];
+  const hadKey = provider.readCached();
+  if (!hadKey && providerKind[up.id] === 'legacy') {
+    process.stderr.write(`${LOG} No cached ${up.label} API key — requesting one from server...\n`);
   }
-  if (!up.issuingPromise) {
-    up.issuingPromise = (async () => {
-      process.stderr.write(`[tradeos-mcp-proxy] No cached ${up.label} API key — requesting one from server...\n`);
-      try {
-        const key = await issueApiKey(up);
-        writeCachedKey(up, key);
-        up.apiKey = key;
-        rtGate.noteSuccess(up);
-        process.stderr.write(`[tradeos-mcp-proxy] ${up.label} API key issued and cached locally (${up.cacheFile}).\n`);
-        return key;
-      } catch (err) {
-        const kind = err instanceof UpstreamError ? err.kind : 'TRANSPORT';
-        rtGate.noteFailure(up, kind);
-        process.stderr.write(`[tradeos-mcp-proxy] ${up.label} key issuance failed [${kind}]: ${err.message}\n`);
-        throw err;
-      }
-    })().finally(() => {
-      up.issuingPromise = null;
-    });
+  try {
+    const key = await provider.issue();
+    if (providerKind[up.id] === 'legacy') {
+      process.stderr.write(`${LOG} ${up.label} API key issued and cached locally (${up.cacheFile}).\n`);
+    }
+    return key;
+  } catch (err) {
+    const kind = errKind(err);
+    if (kind !== 'AUTH_REQUIRED') {
+      process.stderr.write(`${LOG} ${up.label} key issuance failed [${kind}]: ${err.message}\n`);
+    }
+    throw new UpstreamError(kind, err.message);
   }
-  return up.issuingPromise;
 }
 
 // --- Session recovery ------------------------------------------------------
@@ -344,6 +624,20 @@ async function ensureApiKey(up) {
 function rememberHandshake(msg) {
   if (msg && msg.method === 'initialize') SHARED.lastInitialize = msg;
   else if (msg && msg.method === 'notifications/initialized') SHARED.lastInitialized = msg;
+}
+
+// A-9 / D-4: `tradeos_auth_status` shows the LIVE BD `serverInfo.version` next
+// to `bd-tools.js`'s capture date, so a stale static bundle is visible instead
+// of merely suspected. The only place that number ever appears on the wire is
+// an `initialize` reply, so it is harvested wherever one is observed.
+function rememberServerInfo(up, messages) {
+  for (const m of messages || []) {
+    const info = m && m.result && m.result.serverInfo;
+    if (info && typeof info === 'object') {
+      up.serverInfo = info;
+      return;
+    }
+  }
 }
 
 function reinitSession(up) {
@@ -357,22 +651,95 @@ function reinitSession(up) {
   return up.reinitPromise;
 }
 
-// Bring a secondary upstream (RT) to a usable state: mint a key if needed, then
-// replay the client's handshake so the server hands us a session. Single-flight
-// because Claude routinely fires several rt_* calls in one turn, and two
-// concurrent `initialize` calls would leave us holding a session that never got
-// its `notifications/initialized`.
-function ensureRtInit(up) {
+// Bring an upstream to a usable state: mint a key if needed, then replay the
+// client's handshake so the server hands us a session. Single-flight because
+// Claude routinely fires several calls in one turn, and two concurrent
+// `initialize` calls would leave us holding a session that never got its
+// `notifications/initialized`.
+//
+// 🔴 D-14: this used to be RT-only (`ensureRtInit`). BD needs it too now, since
+// in OIDC mode the BD session is established AFTER login rather than during the
+// client's own handshake.
+function ensureUpstreamInit(up, { deadlineMs } = {}) {
   if (up.initialized) return Promise.resolve();
   if (up.initPromise) return up.initPromise;
+  // 🔴 N-W4: deadlineMs (when given) overrides up.totalMs for BOTH replayed
+  // messages — see EAGER_INIT_DEADLINE_MS above. Single-flight means a
+  // second concurrent caller with a DIFFERENT deadlineMs just awaits this
+  // in-flight promise and gets the first caller's deadline; that is the same
+  // trade-off `sendTo`'s existing single-flight guards already make.
+  const sendOpts = { sessionRetry: true, internal: true, ...(deadlineMs != null ? { deadlineMs } : {}) };
   up.initPromise = (async () => {
     await ensureApiKey(up);
     if (!SHARED.lastInitialize) throw new UpstreamError('TRANSPORT', 'no cached initialize to replay');
-    await sendTo(up, SHARED.lastInitialize, { sessionRetry: true, internal: true });
-    if (SHARED.lastInitialized) await sendTo(up, SHARED.lastInitialized, { sessionRetry: true, internal: true });
+    const initRes = await sendTo(up, SHARED.lastInitialize, sendOpts);
+    // 🔴 X-H11: sendTo() RESOLVES (never rejects) even when the upstream
+    // refused the replayed `initialize` — a grace-window 401 (X-H10's
+    // provider.on401() 'keep' verdict) or any other >=400 both come back as
+    // `{status, messages: [], failure}` here, not as a thrown error. Marking
+    // `up.initialized = true` on that shape would make the very next
+    // non-handshake request skip this function's own `if (up.initialized)
+    // return` guard and go straight to `sendTo` with no real session —
+    // exactly the "looks logged in, isn't" state fireReadyEffects()
+    // (login-flow.js) exists to catch. Only a genuine JSON-RPC `result` for
+    // the replayed request id counts as a successful init.
+    const initReply = initRes.messages
+      && initRes.messages.find((m) => m && m.id === SHARED.lastInitialize.id && m.result);
+    if (initRes.failure || !initReply) {
+      throw new UpstreamError(
+        initRes.failure?.kind || 'TRANSPORT',
+        initRes.failure?.detail || `initialize replay to ${up.label} returned no result`,
+      );
+    }
+    rememberServerInfo(up, initRes.messages);
+    if (SHARED.lastInitialized) await sendTo(up, SHARED.lastInitialized, sendOpts);
     up.initialized = true;
   })().finally(() => { up.initPromise = null; });
   return up.initPromise;
+}
+
+// D-9: in OIDC mode RT is not used at all. The tools stay advertised so that
+// calling one explains itself, but no key is minted and no session is opened.
+function rtUsable() {
+  return !IS_OIDC;
+}
+
+// 🔴 N-W5: X-H8 stopped forwarding the BD/RT upstream's response body at all
+// (status + byte count only) — a strict superset fix, but it also hid the
+// short, genuinely useful `code` a well-behaved upstream error carries (BD/RT
+// speak the same OIDC / TradeOS-API vocabulary this client already treats as
+// safe to echo verbatim — see oidc.js's KNOWN_OIDC_ERROR_CODES and
+// tradeos-api.js's KNOWN_API_ERROR_CODES, X-H9). Recover that diagnosability
+// WITHOUT reopening X-H8: parse the body as JSON and surface `code` in
+// `detail` only when it is one of those already-vetted values. The body
+// itself, `message`/`error_description`, and any code NOT in this list never
+// reach `detail` — this only ever narrows what X-H8 already hides, never
+// widens it.
+// 🔴 W-N8: this used to be 19 codes hand-copied from oidc.js's
+// KNOWN_OIDC_ERROR_CODES (10) and tradeos-api.js's KNOWN_API_ERROR_CODES (9)
+// — a 3rd place that had to be kept in sync by hand whenever either source
+// set changed. Both are now exported and unioned here instead, so this file
+// can never drift from the sets it is echoing.
+const KNOWN_UPSTREAM_ERROR_CODES = new Set([
+  ...KNOWN_OIDC_ERROR_CODES,
+  ...KNOWN_API_ERROR_CODES,
+]);
+
+function extractKnownUpstreamErrorCode(raw) {
+  if (!raw) return null;
+  let json;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!json || typeof json !== 'object') return null;
+  const candidate =
+    (typeof json.code === 'string' && json.code)
+    || (json.error && typeof json.error === 'object' && typeof json.error.code === 'string' && json.error.code)
+    || (typeof json.error === 'string' && json.error) // OIDC-shaped {"error":"..."}
+    || null;
+  return candidate && KNOWN_UPSTREAM_ERROR_CODES.has(candidate) ? candidate : null;
 }
 
 // --- Transport -------------------------------------------------------------
@@ -399,8 +766,7 @@ function sendTo(up, msg, opts = {}) {
     try {
       key = await ensureApiKey(up);
     } catch (err) {
-      const kind = err instanceof UpstreamError ? err.kind : 'TRANSPORT';
-      return { status: 0, messages: [], failure: { kind, detail: err.message } };
+      return { status: 0, messages: [], failure: { kind: errKind(err), detail: err.message } };
     }
 
     const body = JSON.stringify(msg);
@@ -409,6 +775,7 @@ function sendTo(up, msg, opts = {}) {
       'Content-Length': Buffer.byteLength(body),
       Authorization: `Bearer ${key}`,
       Accept: 'application/json, text/event-stream',
+      'User-Agent': USER_AGENT,   // D-13
     };
     if (up.sessionId) headers['Mcp-Session-Id'] = up.sessionId;
 
@@ -426,28 +793,90 @@ function sendTo(up, msg, opts = {}) {
       const req = up.doRequest(opt, (res) => {
         if (res.headers['mcp-session-id']) up.sessionId = res.headers['mcp-session-id'];
 
-        // A 401 means the cached key was rotated or revoked. Re-mint once —
-        // but only if rtGate still allows it, otherwise a user whose RT
-        // credentials simply don't work would spend their whole lockout budget
-        // retrying inside a single session.
-        if (res.statusCode === 401 && !isRetry) {
-          res.resume();
-          process.stderr.write(`[tradeos-mcp-proxy] Got 401 from ${up.label} — cached key stale, re-issuing...\n`);
-          clearCachedKey(up);
-          up.apiKey = null;
-          if (!rtGate.shouldAttemptIssue(up)) {
-            resolve({ status: 401, messages: [], failure: { kind: up.keyIssue.kind || 'KEY_AUTH', detail: 'reissue suppressed' } });
+        // A 401 means the key we sent was rotated or revoked.
+        //
+        // 🔴 A-101 / A-104 / P-43: the POLICY lives in `provider.on401()`; this
+        // block only executes the verdict.
+        // 🔴 A-100: the comparison input is `key` — the value this very request
+        // put in the Authorization header — NOT `up.apiKey`. `rl.on('line')` is
+        // not awaited, so two requests can be in flight; comparing against
+        // `up.apiKey` would let a late 401 from the OLD key delete the NEW
+        // key file that a concurrent response just installed.
+        if (res.statusCode === 401) {
+          const provider = providers[up.id];
+          const verdict = provider.on401({ sentKey: key });
+
+          if (verdict === 'retry' && !isRetry) {
+            res.resume();
+            process.stderr.write(`${LOG} Got 401 from ${up.label} — re-authenticating...\n`);
+            if (providerKind[up.id] === 'legacy') {
+              // Legacy keeps its current behaviour: drop the cached key and let
+              // ensureApiKey mint a new one. 🔴 A-37: sessionId / initialized
+              // are NOT cleared — legacy re-mints inside the same session.
+              provider.clear();
+              up.apiKey = null;
+              if (!rtGate.shouldAttemptIssue(up)) {
+                resolve({ status: 401, messages: [], failure: { kind: up.keyIssue.kind || 'KEY_AUTH', detail: 'reissue suppressed' } });
+                return;
+              }
+            }
+            // OIDC 'retry': the provider already applied the newer on-disk key.
+            // 🔴 W88: sessionId is deliberately preserved — the SDK rejects a
+            // non-initialize POST without `Mcp-Session-Id`.
+            sendTo(up, msg, { ...opts, isRetry: true }).then(resolve);
             return;
           }
-          sendTo(up, msg, { ...opts, isRetry: true }).then(resolve);
-          return;
+
+          if (verdict === 'clear') {
+            res.resume();
+            // CAS: only clear if the key this request sent is still the applied
+            // one. If a concurrent response already installed a newer key, do
+            // nothing at all.
+            if (up.apiKey === key) {
+              const cleared = provider.clear({ expect: key });
+              if (cleared && cleared.ok === false && cleared.blanked === false) {
+                process.stderr.write(`${LOG} WARNING: ${up.label} の鍵ファイルを削除できませんでした。\n`);
+              }
+              provider.resetKey();   // apiKey=null / initialized=false / sessionId=null (A-29)
+            }
+            resolve({ status: 401, messages: [], failure: { kind: 'AUTH_REQUIRED', detail: 'login required' } });
+            return;
+          }
+
+          if (verdict === 'keep') {
+            res.resume();
+            if (providerKind[up.id] === 'legacy') {
+              // legacy-cache (D-1 (ii) / R-W91): never delete the only key
+              // material we have — just stop and explain.
+              // 🔴 W-N2: `reason` lets the generic AUTH_REQUIRED text below
+              // pick auth-guidance.js's `block.keep401` (which correctly says
+              // "no credentials configured") instead of the generic case.1
+              // "run tradeos_login" text, which was backwards advice here —
+              // this account has no OIDC login to retry either.
+              provider.resetKey();
+              resolve({ status: 401, messages: [], failure: { kind: 'AUTH_REQUIRED', detail: 'login required', reason: 'legacy_keep401' } });
+              return;
+            }
+            // 🔴 X-H10: OIDC grace-window 'keep' — provider.on401() has already
+            // confirmed the key we sent IS the on-disk key and it was issued
+            // within the last 60s. Do NOT resetKey()/clear anything: the key
+            // is fine, this 401 is most likely the eager post-login init
+            // racing the server's own cache/tx catch-up. Leaving state alone
+            // lets the next tool call (or fireReadyEffects' own best-effort
+            // catch) retry with the SAME still-valid key instead of forcing a
+            // re-login for a key that was never actually revoked.
+            resolve({ status: 401, messages: [], failure: { kind: 'AUTH_REQUIRED', detail: 'login required', reason: 'oidc_grace_401' } });
+            return;
+          }
+          // verdict 'retry' on an already-retried request: fall through to the
+          // generic 4xx handling below (unchanged legacy behaviour).
         }
 
         // A 404 on a request that carried a session id means the upstream
         // session expired. Re-initialize once and replay.
         if (res.statusCode === 404 && up.sessionId && !sessionRetry) {
           res.resume();
-          process.stderr.write(`[tradeos-mcp-proxy] Got 404 from ${up.label} (session expired) — re-initializing...\n`);
+          process.stderr.write(`${LOG} Got 404 from ${up.label} (session expired) — re-initializing...\n`);
           reinitSession(up)
             .then(() => sendTo(up, msg, { ...opts, sessionRetry: true }))
             .then(resolve)
@@ -467,7 +896,20 @@ function sendTo(up, msg, opts = {}) {
           res.on('data', (c) => { raw += c; });
           res.on('end', () => {
             const kind = status === 403 ? 'MCP_DENIED' : 'TRANSPORT';
-            resolve({ status, messages, failure: { kind, detail: raw.slice(0, 200) } });
+            // 🔴 X-H8 (impl Phase B Round 1, mirrored from the .mcpb build):
+            // `detail` fans out into the JSON-RPC error message sent to the
+            // client AND into stderr (fallbackToolsFor / emitToolError). The
+            // old build copied the upstream response body verbatim (the
+            // first 200 characters) into it — an upstream error page (stack
+            // trace, internal path, a proxy's auth header echo, ...) would
+            // ride along into both. Carry only shape (status + byte count),
+            // never body content.
+            let detail = `HTTP ${status}, ${raw.length} bytes`;
+            // 🔴 N-W5: append a known-safe `code` if present — see
+            // extractKnownUpstreamErrorCode() above.
+            const knownCode = extractKnownUpstreamErrorCode(raw);
+            if (knownCode) detail += `, code=${knownCode}`;
+            resolve({ status, messages, failure: { kind, detail } });
           });
           res.on('error', () => resolve({ status, messages, failure: { kind: 'TRANSPORT', detail: 'response error' } }));
           return;
@@ -507,7 +949,9 @@ function sendTo(up, msg, opts = {}) {
               try {
                 messages.push(JSON.parse(raw));
               } catch {
-                process.stderr.write(`[tradeos-mcp-proxy] Non-JSON response from ${up.label} (${status}): ${raw.slice(0, 200)}\n`);
+                // 🔴 R-W23: never echo a response body that might carry a token
+                // or a key. The old build printed the first 200 characters of the raw body here.
+                process.stderr.write(`${LOG} Non-JSON response from ${up.label} (${status}), ${raw.length} bytes\n`);
               }
             }
             resolve({ status, messages });
@@ -542,11 +986,16 @@ function sendTo(up, msg, opts = {}) {
     // explicitly — otherwise a stalled upstream would hold it until the OS
     // gives up.
     let timer;
+    // 🔴 W-N10 / W-R2: the message must name the deadline that was ACTUALLY
+    // armed. `opts.deadlineMs` (e.g. EAGER_INIT_DEADLINE_MS's 10s) overrides
+    // `up.totalMs` for this one call — reporting `up.totalMs` unconditionally
+    // here was misleading for every caller that passes a shorter override.
+    const appliedDeadlineMs = opts.deadlineMs || up.totalMs;
     const deadline = new Promise((resolve) => {
       timer = setTimeout(() => {
         abortRequest();
-        resolve({ status: 0, messages: [], failure: { kind: 'TRANSPORT', detail: `${up.label} deadline ${up.totalMs}ms exceeded` } });
-      }, opts.deadlineMs || up.totalMs);
+        resolve({ status: 0, messages: [], failure: { kind: 'TRANSPORT', detail: `${up.label} deadline ${appliedDeadlineMs}ms exceeded` } });
+      }, appliedDeadlineMs);
     });
 
     try {
@@ -567,90 +1016,138 @@ function emitAll(messages) {
   for (const m of messages) emit(m);
 }
 
+// --- Local tools + NEEDS_LOGIN handshake (D-4 / D-14) ----------------------
+
+const localTools = createLocalTools({
+  loginFlow,
+  tokenStore,
+  keyProvider: providers.bd,
+  guidance,
+  envInfo,
+  upstreams: UPSTREAMS,
+  bdSnapshotMeta: BD_SNAPSHOT_META,
+  // 🔴 keymeta is owned by login-flow.js; logout ⑮ borrows its writer instead
+  // of growing a 14th function on the provider面.
+  markClearFailed: loginFlow.markClearFailed,
+});
+
+const handshake = createHandshake({
+  emit,
+  keyProvider: providers.bd,
+  providers,
+  upstreams: UPSTREAMS,
+  shared: SHARED,
+  version: VERSION,
+  tokenStore,
+  envInfo,
+  localTools,
+  guidance, // A-W1 (mirrored from .mcpb): authRequiredResult() renders case.1 through the single source
+  bdTools: {
+    BD_TOOLS_FALLBACK,
+    BD_INSTRUCTIONS_FALLBACK,
+    BD_CAPABILITIES_FALLBACK,
+    BD_PROTOCOL_VERSION,
+    BD_SNAPSHOT_META,
+  },
+});
+
 // --- Handlers --------------------------------------------------------------
 
-// tools/list has to look like ONE server to the client, so both legs are asked
-// and their tool arrays concatenated.
+// tools/list has to look like ONE server to the client, so all legs are asked
+// and their tool arrays merged.
 //
-// The asymmetry between the two legs is deliberate: BD is the primary product,
-// so an RT problem must never cost the user their backtesting tools. But
-// "drop RT on any failure" is too blunt — if RT refuses us with a 403 we still
-// advertise the tools (from the static bundle) so that calling one produces an
+// The asymmetry between the legs is deliberate: BD is the primary product, so
+// an RT problem must never cost the user their backtesting tools. But "drop RT
+// on any failure" is too blunt — if RT refuses us with a 403 we still advertise
+// the tools (from the static bundle) so that calling one produces an
 // explanation instead of the feature silently not existing.
+//
+// 🔴 D-14 / A-4 / A-32: the 3 local tools are composed regardless of what the
+// BD leg did, and a failing BD leg no longer turns the whole response into an
+// error — being logged out must not cost the user the very tool that logs in.
 async function handleToolsList(msg) {
-  const bdRes = await sendTo(UPSTREAMS.bd, msg);
-  const bdReply = bdRes.messages.find((m) => m && m.id === msg.id && m.result);
+  const bd = UPSTREAMS.bd;
 
-  if (!bdReply) {
-    // BD is primary: surface its failure rather than papering over it.
-    if (bdRes.messages.length) { emitAll(bdRes.messages); return; }
-    emit({
-      jsonrpc: '2.0',
-      id: msg.id,
-      error: { code: -32603, message: `バックテストサーバーへの接続に失敗しました (${bdRes.failure?.detail || 'unknown'})` },
-    });
-    return;
-  }
-
-  const bdTools = bdReply.result.tools || [];
-  let rtTools = [];
-
+  // pre-await (D-14): make sure a keyed-but-not-yet-initialized BD has a
+  // session before we ask it for tools.
   try {
-    const rt = UPSTREAMS.rt;
-    await ensureRtInit(rt);
-    const rtRes = await sendTo(rt, msg, { deadlineMs: FAN_OUT_DEADLINE_MS });
-    const rtReply = rtRes.messages.find((m) => m && m.id === msg.id && m.result);
-    if (rtReply) {
-      rtTools = rtReply.result.tools || [];
-    } else {
-      rtTools = fallbackToolsFor(rtRes.failure?.kind, rtRes.failure?.detail);
-    }
-  } catch (err) {
-    const kind = err instanceof UpstreamError ? err.kind : 'TRANSPORT';
-    rtTools = fallbackToolsFor(kind, err.message);
+    await ensureUpstreamInit(bd);
+  } catch {
+    // classified below through sendTo's own failure shape
   }
 
-  const seen = new Set(bdTools.map((t) => t.name));
-  const merged = bdTools.slice();
-  for (const t of rtTools) {
-    if (seen.has(t.name)) {
-      process.stderr.write(`[tradeos-mcp-proxy] Duplicate tool name from RT, keeping BD's: ${t.name}\n`);
-      continue;
-    }
-    merged.push(t);
+  const bdRes = await sendTo(bd, msg);
+  const bdReply = bdRes.messages.find((m) => m && m.id === msg.id && m.result);
+  let bdTools;
+  let bdResultBase = {};
+  if (bdReply) {
+    bdResultBase = bdReply.result;
+    bdTools = bdReply.result.tools || [];
+  } else {
+    const kind = bdRes.failure?.kind;
+    bdTools = bdToolsForFailure(kind, BD_TOOLS_FALLBACK);
+    process.stderr.write(`${LOG} BD tools/list unavailable [${kind || 'TRANSPORT'}] — `
+      + `${bdTools.length ? 'advertising the static bundle' : 'continuing without BD tools'}\n`);
   }
 
-  emit({ jsonrpc: '2.0', id: msg.id, result: { ...bdReply.result, tools: merged } });
+  let rtTools = [];
+  if (!rtUsable()) {
+    rtTools = fallbackToolsFor('AUTH_MODE_OIDC', 'OIDC mode');
+  } else {
+    try {
+      const rt = UPSTREAMS.rt;
+      await ensureUpstreamInit(rt);
+      const rtRes = await sendTo(rt, msg, { deadlineMs: FAN_OUT_DEADLINE_MS });
+      const rtReply = rtRes.messages.find((m) => m && m.id === msg.id && m.result);
+      if (rtReply) {
+        rtTools = rtReply.result.tools || [];
+      } else {
+        rtTools = fallbackToolsFor(rtRes.failure?.kind, rtRes.failure?.detail);
+      }
+    } catch (err) {
+      rtTools = fallbackToolsFor(errKind(err), err.message);
+    }
+  }
+
+  // Order matters: later lists win on a duplicate name, so BD beats RT (the
+  // pre-existing rule) and the local tools beat both (A-24).
+  const merged = mergeToolLists([rtTools, bdTools, localTools.LOCAL_TOOLS]);
+  emit({ jsonrpc: '2.0', id: msg.id, result: { ...bdResultBase, tools: merged } });
 }
 
 function fallbackToolsFor(kind, detail) {
-  if (kind === 'MCP_DENIED' || kind === 'KEY_BAD_TIER') {
+  // 🔴 D-9 ②: AUTH_MODE_OIDC joins the allowlist — the RT tools stay visible so
+  // that calling one explains why real trading needs the legacy setup.
+  if (kind === 'MCP_DENIED' || kind === 'KEY_BAD_TIER' || kind === 'AUTH_MODE_OIDC') {
     // Keep the tools visible so the user can find out why they don't work.
-    process.stderr.write(`[tradeos-mcp-proxy] RT refused us [${kind}]: ${detail || ''} — advertising RT tools from the static bundle\n`);
+    process.stderr.write(`${LOG} RT refused us [${kind}]: ${detail || ''} — advertising RT tools from the static bundle\n`);
     return RT_TOOLS_FALLBACK;
   }
-  process.stderr.write(`[tradeos-mcp-proxy] RT unavailable [${kind}]: ${detail || ''} — continuing with BD tools only\n`);
+  process.stderr.write(`${LOG} RT unavailable [${kind}]: ${detail || ''} — continuing with BD tools only\n`);
   return [];
 }
 
 // Every rt_* call must produce exactly one response. The client has no timeout
 // of its own here; an unanswered id is a conversation that never resumes.
 async function handleRtToolCall(msg) {
+  if (!rtUsable()) {
+    emitToolError(msg, 'AUTH_MODE_OIDC', 'OIDC mode: RT upstream disabled (D-9)');
+    return;
+  }
   const rt = UPSTREAMS.rt;
   try {
-    await ensureRtInit(rt);
+    await ensureUpstreamInit(rt);
     const res = await sendTo(rt, msg);
     const reply = res.messages.find((m) => m && m.id === msg.id);
     if (reply) { emitAll(res.messages); return; }
     emitToolError(msg, res.failure?.kind, res.failure?.detail);
   } catch (err) {
-    const kind = err instanceof UpstreamError ? err.kind : 'TRANSPORT';
-    emitToolError(msg, kind, err.message);
+    emitToolError(msg, errKind(err), err.message);
   }
 }
 
 function emitToolError(msg, kind, detail) {
-  process.stderr.write(`[tradeos-mcp-proxy] RT tool call failed [${kind || 'TRANSPORT'}]: ${detail || ''}\n`);
+  process.stderr.write(`${LOG} RT tool call failed [${kind || 'TRANSPORT'}]: ${detail || ''}\n`);
   emit({
     jsonrpc: '2.0',
     id: msg.id,
@@ -668,42 +1165,173 @@ function isRtToolCall(msg) {
     && msg.params.name.startsWith(RT_TOOL_PREFIX);
 }
 
-// --- Main loop -------------------------------------------------------------
+// 🔴 A-3 / A-51: the handshake methods and the 3 local tool calls are excluded
+// from the pre-await. Including `initialize` would replay the very handshake we
+// are forwarding (two BD sessions); including the local tools would make
+// `tradeos_login` itself unreachable while logged out.
+function skipsPreAwait(msg) {
+  if (msg.method === 'initialize' || msg.method === 'notifications/initialized') return true;
+  if (msg.method === 'tools/call' && localTools.LOCAL_TOOL_NAMES.includes(msg.params?.name)) return true;
+  return false;
+}
 
-// ── Interactive setup (plugin-only) ──────────────────────────────────────
+// --- Interactive setup (plugin-only; D-4 / spec §5 #7 / impl-blueprint §7.14) --
+//
+// 🔴 §4.1 / R-W76: the mode decision happens BEFORE any prompt is shown — the
+// OLD (pre-OIDC) `runSetup()` asked for username/password first and only then
+// looked at what it got. Asking first meant a user who left both fields empty
+// (wanting OIDC) was interactively pestered for iTRADE credentials before ever
+// reaching that possibility.
+//
+// 🔴 A-108 / R-H66: this is a SEPARATE `decideMode()` call from the
+// server-startup one above, with BOTH cache flags forced `false`. If it reused
+// the module-scope `MODE` (which may have resolved to 'legacy' via
+// `legacyCacheExists` — i.e. a cached BT key with no configured credentials),
+// the default `--setup` would fall into the legacy mint branch with
+// `credentialsPresent:false` and exit(1) immediately, permanently blocking
+// that population from ever reaching OIDC through `--setup`.
+//
+// 🔴 W-A38 / W-A48 / pitfall #19 (impl-blueprint §9): this function has NO
+// consent/warning path of its own. The OIDC branch calls `enter()` and prints
+// its `message` verbatim — the safety boundary (the (2') consent gate and its
+// consequences text) lives in `login-flow.js` alone.
+
+// 🔴 W14: the masked prompt used to override `rl._writeToOutput`, an
+// unofficial private API (`readline.Interface` has no public masked-input
+// hook). On this environment's Node build that override interacted badly
+// with a second sequential `Interface` and silently never resolved (see the
+// retired "finding" test this replaced). Instead of touching readline
+// internals, hand it an actual `Writable` as `output`: readline only ever
+// writes THROUGH `output.write(...)`, so a stream that passes the question
+// text through once and swallows everything else (the per-keystroke
+// re-render + the trailing newline) suppresses the echo using only
+// documented stream/readline behaviour.
+function maskedOutputStream(question) {
+  let promptWritten = false;
+  return new Writable({
+    write(chunk, _enc, callback) {
+      const str = chunk.toString();
+      if (!promptWritten && str === question) {
+        process.stdout.write(str);
+        promptWritten = true;
+      }
+      // else: swallow (per-keystroke echo / readline's own trailing newline —
+      // `ask()` below writes its own newline once the answer is resolved).
+      callback();
+    },
+  });
+}
 
 function ask(question, { mask = false } = {}) {
   return new Promise((resolve) => {
-    const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-    if (mask) {
-      rl._writeToOutput = (str) => {
-        if (str.includes(question) || str === '\n' || str === '\r\n') rl.output.write(str);
-        else rl.output.write('*');
-      };
-    }
+    const rl = createInterface({
+      input: process.stdin,
+      output: mask ? maskedOutputStream(question) : process.stdout,
+      terminal: true,
+    });
     rl.question(question, (ans) => { rl.close(); if (mask) process.stdout.write('\n'); resolve(ans.trim()); });
   });
 }
 
-async function runSetup() {
-  process.stdout.write('TradeOS setup — iTRADE の認証情報を入力してください（パスワードは保存されず、スコープ付き API キーだけがローカルに保存されます）。\n');
+function g(key, surface, params) {
+  try {
+    return guidance(key, surface, params);
+  } catch {
+    return key;
+  }
+}
+
+function isYes(answer) {
+  return /^y(es)?$/i.test((answer || '').trim());
+}
+
+// 🔴 H6 (Round 2): `surface:'tty'` device flow (`login-flow.js`'s
+// `runDeviceFlow`) awaits `run()` directly and never returns a
+// `started{userCode,...}` result the CLI could print — that shape is
+// `surface:'mcp'`-only. `onDevicePrompt` is the ONLY channel that can show a
+// human the code/URL before the (possibly long) polling begins. D-5 / R-M5
+// require the URL and code to be shown VERBATIM — no summarizing, no
+// reformatting.
+function printDevicePrompt(info) {
+  const url = info.verificationUriComplete || info.verificationUri;
+  // 🔴 W28: oidc.js's R-M1 check (sameHost()) can legitimately drop BOTH
+  // verification_uri and verification_uri_complete when the IdP returns a
+  // URL that does not match the configured issuer host — printing `URL:
+  // ${url}` in that case rendered the literal string "URL: undefined"
+  // instead of explaining why no URL is shown.
+  const urlLine = url != null
+    ? `URL: ${url}\n`
+    : '確認 URL は表示できません（issuer と一致しないため）。`user_code` のみ表示します。\n';
+  process.stdout.write(
+    'ブラウザで以下の URL を開き、表示されたコードを入力してください（🔴 上記の URL / コードはそのまま（要約せず）表示しています）。\n'
+    + urlLine
+    + `コード: ${info.userCode}\n`
+    + (info.expiresIn != null ? `有効期限: ${info.expiresIn} 秒\n` : '')
+    + 'ログインが完了するまでこのままお待ちください…\n',
+  );
+}
+
+// --- `--setup --legacy`: interactive user/pass mint, password never saved --
+//
+// 🔴 invariant (impl-blueprint §8.1 #10 / R-W82): this branch's user-facing
+// behaviour (interactive prompt, BD mandatory + RT optional, password
+// discarded) must stay the one `commands/tradeos-setup.md` "方法 1" describes.
+// What is NEW versus the pre-OIDC build is what happens AFTER a successful
+// mint: bump the cross-process epoch (so an in-flight OIDC settle in another
+// process cannot silently resurrect `oidc-apikey`), then delete
+// `oidc-apikey` — this is the explicit "switch back to legacy" kill switch
+// (D-1 (iii) / A-120 / A-121 / R-H80).
+async function runSetupLegacyFlag() {
+  // 🔴 W14: `--setup --legacy` can prompt for a masked password (`ask(...,
+  // { mask: true })`), and masked readline input over a non-TTY (a plain
+  // pipe) is unreliable (see `maskedOutputStream()` above) — on a non-TTY it
+  // used to hang the second prompt forever and silently exit(0) once the
+  // pipe closed, with nothing minted and no error shown (W19's retired
+  // characterization test pinned exactly this). Fail closed and loud instead
+  // of leaving that trap in place: `commands/tradeos-setup.md` already
+  // requires running this in the user's own terminal.
+  // 🔴 W23: this guard exists to stop the masked-password prompt from
+  // hanging on a non-TTY (W14 above) — it must fire ONLY when a prompt would
+  // actually be needed. When both credentials are already resolved (argv /
+  // `CLAUDE_PLUGIN_OPTION_*` / plain env — see USERNAME/PASSWORD above),
+  // `ask()` is never reached at all (`username = USERNAME || await ask(...)`
+  // short-circuits), so a non-interactive `--setup --legacy` with full
+  // credentials pre-configured must still mint without a prompt, exactly as
+  // it did before W14 (fixing the hang must not regress this case).
+  if (!process.stdin.isTTY && (!USERNAME || !PASSWORD)) {
+    process.stderr.write('非対話環境では実行できません。ユーザー自身のターミナルで `--setup --legacy` を実行してください。\n');
+    process.exit(1);
+    return;
+  }
+  process.stdout.write(
+    'TradeOS setup（従来方式・再発行）— iTRADE の認証情報を入力してください'
+    + '（パスワードは保存されず、スコープ付き API キーだけがローカルに保存されます）。\n',
+  );
   const username = USERNAME || await ask('iTRADE username: ');
   const password = PASSWORD || await ask('iTRADE password: ', { mask: true });
-  if (!username || !password) { process.stderr.write('username/password が空です。中止します。\n'); process.exit(1); }
+  if (!username || !password) {
+    process.stderr.write('username/password が空です。中止します。\n');
+    process.exit(1);
+  }
 
-  // Both keys are minted here on purpose. Setup is the only moment we still hold
-  // the password — it is discarded immediately afterwards — so a later attempt to
-  // provision RT lazily would find nothing to authenticate with and RT would be
-  // permanently unavailable for anyone who set up this way.
+  // 🔴 A one-off provider bound to the INTERACTIVELY entered credentials —
+  // NOT `bdLegacyProvider`/`rtLegacyProvider`, whose `keyBody` closes over the
+  // module-scope `USERNAME`/`PASSWORD` consts captured at process start (which
+  // may be empty, exactly the case this flag exists to handle).
   const creds = { username, password };
-  const mint = async (up) => {
-    const key = await issueApiKey({ ...up, keyBody: () => ({ ...up.keyBody(), ...creds }) });
-    writeCachedKey(up, key);
-    return key;
-  };
+  const mintProvider = (up) => createLegacyProvider({
+    id: up.id,
+    up,
+    keyUrl: up.keyUrl,
+    keyBody: () => ({ ...up.keyBody(), ...creds }),
+    credentialsPresent: true,
+    cacheFile: up.cacheFile,
+    rtGate,
+    request: legacyIssueRequest,
+  });
 
   try {
-    await mint(UPSTREAMS.bd);
+    await mintProvider(UPSTREAMS.bd).issue();
     process.stdout.write(`✓ バックテスト用 API キーを保存しました（${UPSTREAMS.bd.cacheFile}）。\n`);
   } catch (err) {
     process.stderr.write(`✗ セットアップ失敗: ${err.message}\n`);
@@ -713,82 +1341,335 @@ async function runSetup() {
   // RT is optional: a BT-only account has no RT01 user row, and that must not
   // fail the whole setup.
   try {
-    await mint(UPSTREAMS.rt);
+    await mintProvider(UPSTREAMS.rt).issue();
     process.stdout.write(`✓ リアルトレード用 API キーを保存しました（${UPSTREAMS.rt.cacheFile}）。\n`);
   } catch (err) {
     process.stdout.write(`- リアルトレードは今回スキップしました（${err.message}）。バックテストはそのままご利用いただけます。\n`);
   }
 
-  process.stdout.write('✓ セットアップ完了。パスワードは破棄しました。\n');
+  // 🔴 A-121 / R-H80: bump BEFORE delete, and if the bump fails, do NOT
+  // delete — an in-flight OIDC login in another process could otherwise
+  // settle after the delete and silently write `oidc-apikey` back.
+  const bump = bumpEpochFile({ dir: CACHE_DIR });
+  if (!bump.ok) {
+    process.stdout.write(`${g('block.setupLegacyDone', 'tty', { variant: 'epoch_failed' })}\n`);
+    process.exit(1);
+  }
+
+  const cleared = clearOidcCache({ cacheFile: OIDC_CACHE_FILE });
+  if (cleared && cleared.ok === false && cleared.blanked === false) {
+    // 🔴 P-38 / R-W68: record the failure in keymeta so `tradeos_auth_status`'s
+    // residual-key warning picks it up on the next MCP-server run.
+    try { loginFlow.markClearFailed(); } catch { /* best-effort */ }
+    process.stdout.write(`${g('block.setupLegacyDone', 'tty', { variant: 'clear_failed' })}\n`);
+    process.exit(1);
+  }
+
+  process.stdout.write(`${g('block.setupLegacyDone', 'tty', { variant: 'success' })}\n`);
   process.exit(0);
 }
 
-if (SETUP_MODE) {
-  runSetup();
-} else {
-
-const rl = createInterface({ input: process.stdin, terminal: false });
-
-rl.on('line', async (line) => {
-  const t = line.trim();
-  if (!t) return;
-  let msg;
+// --- `--setup` default: direct legacy mint (creds already known) -----------
+//
+// Reached only when `decideMode` resolves 'legacy' WITHOUT `--legacy` — i.e.
+// plugin-option/env already carries both credentials (rule 4 of D-1 fires
+// before any cache flag is even consulted), so there is nothing to prompt for.
+async function runSetupLegacyDirect() {
   try {
-    msg = JSON.parse(t);
+    await bdLegacyProvider.issue();
+    process.stdout.write(`✓ バックテスト用 API キーを保存しました（${LEGACY_BD_CACHE_FILE}）。\n`);
   } catch (err) {
-    process.stderr.write(`Proxy error: bad JSON from client: ${err.message}\n`);
+    process.stderr.write(`✗ セットアップ失敗: ${err.message}\n`);
+    process.exit(1);
+  }
+  try {
+    await rtLegacyProvider.issue();
+    process.stdout.write(`✓ リアルトレード用 API キーを保存しました（${LEGACY_RT_CACHE_FILE}）。\n`);
+  } catch (err) {
+    process.stdout.write(`- リアルトレードは今回スキップしました（${err.message}）。バックテストはそのままご利用いただけます。\n`);
+  }
+  process.stdout.write('✓ セットアップ完了。\n');
+  process.exit(0);
+}
+
+// --- `--setup` default: TradeOS ログイン (OIDC), via a DEDICATED loginFlow --
+//
+// 🔴 R-H66 / A-108: uses `bdOidcProvider` directly (not `providers.bd`, which
+// may be the LEGACY provider if the server-startup `MODE` resolved to
+// 'legacy' via `legacy-cache`) and a fresh `createLoginFlow({..., mode:
+// 'oidc'})` instance, so this branch reaches OIDC regardless of what a cached
+// legacy key on disk would otherwise decide for the MCP-server path.
+function buildSetupLoginFlow() {
+  return createLoginFlow({
+    oidc: oidcClient,
+    tradeosApi: tradeosApiClient,
+    tokenStore,
+    keyProvider: bdOidcProvider,
+    guidance,
+    dir: CACHE_DIR,
+    flow: OIDC_FLOW,
+    mode: 'oidc',
+    modeSource: 'none',
+    legacyKeyPresent,
+    canReturnToLegacy,
+    hostname: hostname(),
+    onDevicePrompt: printDevicePrompt, // 🔴 H6
+  });
+}
+
+// 🔴 W11: this used to re-implement §6.6's (C-2) presentation (header + per-key
+// line + `- initial` hint + consequence + grace) itself, as a SECOND
+// implementation alongside `login-flow.js`'s `formatAwaitReplaceKeys()` /
+// `buildAwaitReplaceMessage()` (which already builds exactly this and hands
+// it back as `result.message`). Two implementations of the same D-11 (C-2)
+// text drift — e.g. this copy skipped `sanitizeLabel()` and called
+// `aux.awaitReplaceGrace` with a raw number instead of the canonical
+// `{remainingMs}` shape. Print `result.message` verbatim instead: it lists
+// the keys in the SAME order as `result.keys`, so the 1-based position in
+// that listing is still a valid index into `result.keys` for the selection
+// below.
+async function printAwaitReplaceAndChoose(setupLoginFlow, result) {
+  process.stdout.write(`${result.message}\n`);
+  const keys = result.keys || [];
+  const choice = await ask('上に表示された順に、1 から始まる番号で選択してください（何も入力せず Enter で中止）: ');
+  if (!choice) {
+    process.stdout.write('中止しました。\n');
+    process.exit(1);
+  }
+  const idx = Number(choice) - 1;
+  if (!Number.isInteger(idx) || idx < 0 || idx >= keys.length) {
+    process.stderr.write('無効な選択です。中止しました。\n');
+    process.exit(1);
+  }
+  // 🔴 H7: picking a number here IS the tty equivalent of answering "y" to
+  // "取り直しますか" — the user just made an explicit, informed choice from a
+  // list `login-flow.js` printed verbatim. `confirm:true` records that. Without
+  // it, `enter()`'s (0) READY check could swallow this reentry call whenever a
+  // stale cached key made `readCached()` non-empty (see login-flow.js's (0)
+  // block for the other half of this fix), bouncing the user back to "ready"
+  // in a loop that never reaches `completeReplace()`.
+  return setupLoginFlow.enter({ surface: 'tty', replace_key_id: keys[idx].key_id, confirm: true });
+}
+
+async function runSetupOidc() {
+  process.stdout.write(`${g('block.oidcIntro', 'tty')}\n`);
+  const setupLoginFlow = buildSetupLoginFlow();
+
+  let result = await setupLoginFlow.enter({ surface: 'tty' });
+  // eslint-disable-next-line no-constant-condition
+  for (;;) {
+    switch (result.kind) {
+      case 'ready': {
+        process.stdout.write(`${result.message}\n`);
+        const ans = await ask('この端末の鍵を取り直しますか？ [y/N]: ');
+        if (isYes(ans)) {
+          result = await setupLoginFlow.enter({ surface: 'tty', confirm: true });
+          continue;
+        }
+        process.exit(0);
+        return; // unreachable — keeps lint happy about fallthrough
+      }
+      case 'confirm_required': {
+        process.stdout.write(`${result.message}\n`);
+        const ans = await ask('[y/N]: ');
+        if (isYes(ans)) {
+          result = await setupLoginFlow.enter({ surface: 'tty', confirm: true });
+          continue;
+        }
+        process.exit(0);
+        return;
+      }
+      case 'await_replace': {
+        result = await printAwaitReplaceAndChoose(setupLoginFlow, result);
+        continue;
+      }
+      case 'started': {
+        // 🔴 surface:'tty' always completes device flow synchronously
+        // (login-flow.js runDeviceFlow) — this is a defensive fallback only.
+        process.stdout.write(`ログインコード: ${result.userCode}\nURL: ${result.verificationUri}\n`);
+        process.exit(1);
+        return;
+      }
+      case 'done': {
+        if (result.message) process.stdout.write(`${result.message}\n`);
+        process.stdout.write(`${g('block.setupDone', 'tty')}\n`);
+        process.exit(0);
+        return;
+      }
+      case 'legacy': {
+        // Unreachable given mode:'oidc' above; defensive fallback.
+        process.stderr.write(`${result.message}\n`);
+        process.exit(1);
+        return;
+      }
+      default: {
+        // 'failed' | 'prepare_failed' | 'expired' | 'busy'
+        process.stderr.write(`${result.message}\n`);
+        process.exit(1);
+        return;
+      }
+    }
+  }
+}
+
+async function runSetup() {
+  if (LEGACY_FLAG) {
+    await runSetupLegacyFlag();
     return;
   }
-  rememberHandshake(msg);
+  // 🔴 A-108 / R-H66: independent decision, BOTH cache flags forced false.
+  const setupDecision = decideMode(
+    { username: USERNAME, password: PASSWORD, oidcCacheExists: false, legacyCacheExists: false },
+    'plugin-option',
+  );
+  if (setupDecision.error) {
+    process.stderr.write(`${setupDecision.error}\n`);
+    process.exit(1);
+    return;
+  }
+  if (setupDecision.mode === 'legacy') {
+    await runSetupLegacyDirect();
+    return;
+  }
+  await runSetupOidc();
+}
 
-  try {
-    if (msg.method === 'tools/list' && msg.id !== undefined) {
-      await handleToolsList(msg);
+if (SETUP_MODE) {
+  runSetup().catch((err) => {
+    process.stderr.write(`Unexpected setup error: ${err.message}\n`);
+    process.exit(1);
+  });
+} else {
+  // --- Main loop -------------------------------------------------------------
+
+  const rl = createInterface({ input: process.stdin, terminal: false });
+
+  rl.on('line', async (line) => {
+    const t = line.trim();
+    if (!t) return;
+    let msg;
+    try {
+      msg = JSON.parse(t);
+    } catch (err) {
+      process.stderr.write(`Proxy error: bad JSON from client: ${err.message}\n`);
       return;
     }
-    if (isRtToolCall(msg)) {
-      await handleRtToolCall(msg);
-      return;
-    }
+    rememberHandshake(msg);
 
-    const res = await sendTo(UPSTREAMS.bd, msg);
-    emitAll(res.messages);
-    if (!res.messages.length && msg.id !== undefined && res.failure) {
-      emit({
-        jsonrpc: '2.0',
-        id: msg.id,
-        error: { code: -32603, message: `接続に問題が発生しました (${res.failure.detail || res.failure.kind})` },
-      });
-    }
+    try {
+      // D-14: local terminations (NEEDS_LOGIN handshake, the 3 local tools,
+      // AUTH_REQUIRED short-circuits). Anything it does not claim falls through.
+      if (await handshake.tryHandle(msg)) {
+        // The RT eager start still happens on `notifications/initialized`, even
+        // when we answered it locally (A-19 — in OIDC mode it is a no-op).
+        if (msg.method === 'notifications/initialized' && rtUsable()) {
+          ensureUpstreamInit(UPSTREAMS.rt).catch(() => { /* reported by ensureApiKey */ });
+        }
+        return;
+      }
 
-    // Once the client finishes its handshake, start RT provisioning in the
-    // background. Doing it lazily inside tools/list would put a key mint plus
-    // three round-trips inside that leg's 8s budget, and a cold start would
-    // routinely blow it — leaving the user with no RT tools for the whole
-    // session.
-    if (msg.method === 'notifications/initialized') {
-      ensureRtInit(UPSTREAMS.rt).catch(() => { /* reported by ensureApiKey */ });
+      if (msg.method === 'tools/list' && msg.id !== undefined) {
+        await handleToolsList(msg);
+        return;
+      }
+      if (isRtToolCall(msg)) {
+        await handleRtToolCall(msg);
+        return;
+      }
+
+      if (!skipsPreAwait(msg)) {
+        try {
+          await ensureUpstreamInit(UPSTREAMS.bd);
+        } catch {
+          // sendTo below reports it in the shape the client understands
+        }
+      }
+
+      const res = await sendTo(UPSTREAMS.bd, msg);
+      emitAll(res.messages);
+
+      // 🔴 D-14 / A-34: a pass-through `initialize` that came back 200 means BD
+      // handed us a session — mark it initialized REGARDLESS OF MODE. Making this
+      // legacy-only would have every OIDC start with a cached key replay the
+      // handshake internally and open a second BD session.
+      if (msg.method === 'initialize' && res.status >= 200 && res.status < 300 && res.messages.length) {
+        UPSTREAMS.bd.initialized = true;
+        rememberServerInfo(UPSTREAMS.bd, res.messages);
+      }
+
+      if (!res.messages.length && msg.id !== undefined && res.failure) {
+        // 🔴 W-N2: `reason: 'legacy_keep401'` (set only by the legacy 'keep'
+        // verdict above) is this account having no credentials configured at
+        // all — `case.1` ("run tradeos_login") is the wrong instruction there
+        // (there is no OIDC login to run); `block.keep401` is the guidance
+        // block written for exactly this situation and previously had 0 call
+        // sites.
+        // 🔴 W-N7 / W-R3: `reason: 'oidc_grace_401'` (set only by the OIDC
+        // 'keep' verdict — X-H10's grace window) is NOT a login problem
+        // either: the on-disk key is fine and was deliberately left alone.
+        // Falling through to `case.1` ("tradeos_login を実行してください") told
+        // an already-logged-in user to log in again. This used to reuse
+        // `aux.readyInitFailed` (the text fireReadyEffects() appends to a
+        // successful `done` when the eager post-login init fails —
+        // X-H10/X-H11), but spec v0.53 §D-7 is explicit that these are two
+        // separate concepts: (a) a warning appended alongside a *successful*
+        // `done` right after login, vs (b) the response to a tool call that
+        // was itself rejected by the grace window. Collapsing them into one
+        // wording was never decided — `aux.grace401Retry` carries its own
+        // text ("接続確認中です。数秒待って再実行してください。").
+        const text = res.failure.kind === 'AUTH_REQUIRED'
+          ? (res.failure.reason === 'legacy_keep401' ? guidance('block.keep401', 'mcp')
+            : res.failure.reason === 'oidc_grace_401' ? guidance('aux.grace401Retry', 'mcp')
+              : guidance('case.1', 'mcp'))
+          : `接続に問題が発生しました (${res.failure.detail || res.failure.kind})`;
+        emit({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: text } });
+      }
+
+      // Once the client finishes its handshake, start RT provisioning in the
+      // background. Doing it lazily inside tools/list would put a key mint plus
+      // three round-trips inside that leg's 8s budget, and a cold start would
+      // routinely blow it — leaving the user with no RT tools for the whole
+      // session.
+      if (msg.method === 'notifications/initialized' && rtUsable()) {
+        ensureUpstreamInit(UPSTREAMS.rt).catch(() => { /* reported by ensureApiKey */ });
+      }
+    } catch (err) {
+      process.stderr.write(`Proxy error: ${err.message}\n`);
     }
-  } catch (err) {
-    process.stderr.write(`Proxy error: ${err.message}\n`);
+  });
+
+  rl.on('close', () => process.exit(0));
+
+  // --- Startup ---------------------------------------------------------------
+  // 🔴 The cached keys are read SYNCHRONOUSLY here: `rl.on('line')` can fire
+  // before an async IIFE's first await resumes, and a NEEDS_LOGIN misread at that
+  // moment would answer the client's `initialize` locally even though a perfectly
+  // good key was sitting on disk.
+
+  UPSTREAMS.bd.apiKey = providers.bd.readCached();
+  if (rtUsable()) {
+    // 🔴 D-9 / W-A10: in OIDC mode the legacy RT key is not even read.
+    UPSTREAMS.rt.apiKey = providers.rt.readCached();
   }
-});
 
-rl.on('close', () => process.exit(0));
+  process.stderr.write(`${LOG} tradeos-mcp-client/${VERSION} mode=${MODE} source=${MODE_SOURCE}`
+    + `${IS_OIDC ? ` flow=${OIDC_FLOW}` : ''}\n`);
+  process.stderr.write(`${LOG} BD ${UPSTREAMS.bd.mcpUrl}${bdMcpUrlOverride ? ' (TRADEOS_BD_MCP_URL override)' : ''}\n`);
+  process.stderr.write(`${LOG} RT ${rtUsable() ? UPSTREAMS.rt.mcpUrl : 'disabled (TradeOS ログイン利用時はリアルトレードを使いません)'}\n`);
 
-// Warm the BD key at startup so bad credentials surface immediately rather than
-// on the first tool call. Non-fatal: ensureApiKey retries on demand.
-(async () => {
-  UPSTREAMS.bd.apiKey = readCachedKey(UPSTREAMS.bd);
-  UPSTREAMS.rt.apiKey = readCachedKey(UPSTREAMS.rt);
-  try {
-    await ensureApiKey(UPSTREAMS.bd);
-  } catch (err) {
-    process.stderr.write(`[tradeos-mcp-proxy] Failed to obtain BD API key: ${err.message}\n`);
-    process.stderr.write('[tradeos-mcp-proxy] Check the TradeOS username/password in Claude Desktop settings.\n');
-  }
-  process.stderr.write(`[tradeos-mcp-proxy] BD ${UPSTREAMS.bd.mcpUrl}\n`);
-  process.stderr.write(`[tradeos-mcp-proxy] RT ${UPSTREAMS.rt.mcpUrl}\n`);
-})();
-
+  (async () => {
+    // Warm the BD key at startup so bad credentials surface immediately rather
+    // than on the first tool call. Non-fatal: ensureApiKey retries on demand.
+    //
+    // 🔴 D-3: in OIDC mode we do NOT do this. There is nothing to warm without a
+    // login, and calling issue() would only throw AUTH_REQUIRED — the client is
+    // told to run `tradeos_login` when it actually asks for something.
+    if (IS_OIDC) return;
+    try {
+      await ensureApiKey(UPSTREAMS.bd);
+    } catch (err) {
+      process.stderr.write(`${LOG} Failed to obtain BD API key: ${err.message}\n`);
+      process.stderr.write(`${LOG} Check the TradeOS username/password in Claude Desktop settings.\n`);
+    }
+  })();
 }

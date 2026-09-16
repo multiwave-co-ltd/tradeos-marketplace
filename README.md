@@ -10,8 +10,8 @@
 <br/>
 
 [![Claude Code](https://img.shields.io/badge/Claude_Code-plugin-6C5CE7?style=for-the-badge)](https://code.claude.com/docs/en/plugins)
-[![Version](https://img.shields.io/badge/version-0.2.1-blue?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace)
-[![Tools](https://img.shields.io/badge/MCP-44_BT_+_9_RT_+_1_prompt-orange?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace/tree/main/plugins/tradeos)
+[![Version](https://img.shields.io/badge/version-0.3.0-blue?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace)
+[![Tools](https://img.shields.io/badge/MCP-44_BT_+_9_RT_+_3_auth_+_1_prompt-orange?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace/tree/main/plugins/tradeos)
 [![Platform](https://img.shields.io/badge/platform-macOS_·_Linux_·_Windows-informational?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace)
 [![License](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace/blob/main/LICENSE)
 
@@ -45,9 +45,10 @@ Claude Code のセッション内で:
 /plugin install tradeos@tradeos
 ```
 
-続けて認証をセットアップ（下記「🔐 認証」参照）→ 新しいセッションで **53 ツール（バックテスト 44 + リアルトレード参照 9）が利用可能**に。
+インストール後、新しいセッションで「**TradeOS にログイン**」と話しかけるだけです。パスワードの入力は不要で、表示されるリンクとコードでブラウザからログインすると、この端末専用の API キーが自動発行されます。ログインが完了すると **56 ツール（バックテスト 44 + リアルトレード参照 9 + 認証系 3）+ `atras_improvement_loop` プロンプトが利用可能**に。
 
 > 💡 まず試すなら「**TradeOS ヘルプ**」と話しかけてください。全体像と分野別の使い方がチャット内に表示されます。
+> 従来の iTRADE ユーザー名/パスワード方式を使いたい場合は、下記「🔐 認証」を参照してください。
 
 ---
 
@@ -68,29 +69,41 @@ Claude Code のセッション内で:
 
 ## 🔐 認証（クロスプラットフォーム）
 
-TradeOS はパスワードを直接保存せず、**スコープ付き API キー**を発行して使います。
+**既定は TradeOS ログイン**です。iTRADE のユーザー名・パスワードを入力する必要はありません。チャットで「**TradeOS にログイン**」と話しかけると、ブラウザ（またはコードをブラウザに入力するデバイスコード方式）でログインするだけで、この端末専用の**スコープ付き API キー**が自動発行されます。
+
+従来の iTRADE ユーザー名/パスワード方式（移行前のアカウント・特定運用向け）も引き続き使えます:
 
 | 方法 | 対応 OS | 保存されるもの | 特徴 |
 |------|--------|----------------|------|
-| **`/tradeos-setup`** ✅推奨 | macOS · Linux · **Windows** | **API キーのみ**（パスワードは破棄） | 全 OS で安全 |
-| `/plugin` の設定に入力 | macOS（Keychain） | ユーザー名/パスワード | 便利・自動再発行あり |
+| **TradeOS ログイン**（既定） ✅推奨 | macOS · Linux · **Windows** | **API キーのみ**（パスワード自体が存在しない） | パスワード不要・全 OS で安全 |
+| `/tradeos-setup` → `--setup --legacy` | macOS · Linux · **Windows** | **API キーのみ**（パスワードは破棄） | 従来方式へ切替・全 OS で安全 |
+| `/plugin` の設定に入力（両方入力時のみ有効） | macOS（Keychain） | ユーザー名/パスワード | 便利・自動再発行あり |
 
-> ⚠️ Windows / Linux では `userConfig`（`/plugin` 設定）の秘密値が**平文ファイル**に保存されます。これらの OS では **`/tradeos-setup`（トークンのみ保存）を推奨**します。
+> ⚠️ Windows / Linux では `userConfig`（`/plugin` 設定）の秘密値が**平文ファイル**に保存されます。従来方式が必要な場合は、これらの OS では **`--setup --legacy`（トークンのみ保存）を推奨**します。
 
 <details>
-<summary>手動セットアップ（ターミナル）</summary>
+<summary>手動セットアップ（ターミナル・チャット開始前に済ませたい場合）</summary>
 
 ```bash
-# パスワードはマスク入力され、保存されません。スコープ付き API キーだけがキャッシュされます。
+# 既定: TradeOS ログイン（ブラウザ/デバイスコード方式・パスワード不要）
 node "$(find ~/.claude/plugins -path '*tradeos/server/index.js' | head -1)" --setup
+
+# 従来方式へ切替（パスワードはマスク入力され、保存されません）
+node "$(find ~/.claude/plugins -path '*tradeos/server/index.js' | head -1)" --setup --legacy
 ```
+</details>
+
+<details>
+<summary>認証状態の確認・ログアウト</summary>
+
+チャットで「TradeOS の認証状態を教えて」（`tradeos_auth_status`）／「TradeOSからログアウトして」（`tradeos_logout`）と話しかけると、それぞれの操作を行います。
 </details>
 
 ---
 
 ## 📦 含まれるもの
 
-- 🔌 **MCP サーバー `tradeos`** — 53 ツール（バックテスト 44 + リアルトレード参照 9）+ `atras_improvement_loop` プロンプト
+- 🔌 **MCP サーバー `tradeos`** — 56 ツール（バックテスト 44 + リアルトレード参照 9 + 認証系 3）+ `atras_improvement_loop` プロンプト
 - 🧠 **スキル `tradeos-help`** — Claude が TradeOS を正しく使うための知識
 - ⚙️ **コマンド `/tradeos-setup`** — 認証セットアップ支援
 
@@ -101,7 +114,8 @@ MCP プロキシは **Node.js 標準ライブラリのみ**で書かれ、依存
 ## 🛠 前提
 
 - **Node.js 18+**（PATH に `node`）
-- iTRADE のアカウント（ユーザー名・パスワード）
+- **TradeOS アカウント**（[tradeos.tokyo](https://tradeos.tokyo) で登録。既定の TradeOS ログインを使う場合、iTRADE のユーザー名・パスワードは不要です）
+- 従来方式（`--setup --legacy` や `/plugin` 設定への直接入力）を使う場合のみ、iTRADE のユーザー名・パスワードが必要です
 
 ---
 
