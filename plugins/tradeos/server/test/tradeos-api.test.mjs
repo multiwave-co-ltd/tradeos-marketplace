@@ -41,10 +41,12 @@ function withMockServer(handler) {
 
 // ---- T-1..T-4: label normalization -----------------------------------
 
-test('T-1: hostname 60 chars -> #5 label <= 64 chars and keeps " - initial"', () => {
+// 🔴【2026-09-23 訂正・台帳 #61 / R3・spec v0.55 §1.3 / §5 #2a】上限を 64→52
+// へ改訂（#54 D-12）。
+test('T-1: hostname 60 chars -> #5 label <= 52 chars and keeps " - initial"', () => {
   const hostname = 'h'.repeat(60);
   const label = initialLabel(hostname);
-  assert.ok(label.length <= 64, `label length ${label.length} must be <= 64`);
+  assert.ok(label.length <= 52, `label length ${label.length} must be <= 52`);
   assert.ok(label.endsWith(' - initial'));
 });
 
@@ -61,29 +63,65 @@ test('T-3: hostname empty after normalization -> unknown-host (with - initial fo
   assert.equal(initialLabel(hostname), 'unknown-host - initial');
 });
 
-test('T-4: control characters removed and truncated to 64 code points for #7b label', () => {
+// 🔴【2026-09-23 訂正・台帳 #61 / R3・spec v0.55 §1.3 / §5 #2a】上限を 64→52
+// へ改訂（#54 D-12・ApiKeyService.MAX_REQUESTED_LABEL_CODE_POINTS）。
+test('T-4: control characters removed and truncated to 52 code points for #7b label', () => {
   const hostname = '\x00\x01' + 'a'.repeat(100);
   const label = reissueLabel(hostname);
   assert.doesNotMatch(label, /[\x00-\x1f\x7f]/);
-  assert.equal(Array.from(label).length, 64);
+  assert.equal(Array.from(label).length, 52);
+});
+
+// ---- boundary: label length ceilings (spec v0.55 §1.3 / §5 #2a・台帳 #61) --
+
+test('boundary: reissueLabel at exactly 52 chars passes through untruncated', () => {
+  const hostname = 'h'.repeat(52);
+  const label = reissueLabel(hostname);
+  assert.equal(label, hostname);
+  assert.equal(Array.from(label).length, 52);
+});
+
+test('boundary: reissueLabel at 53 chars is truncated to 52', () => {
+  const hostname = 'h'.repeat(53);
+  const label = reissueLabel(hostname);
+  assert.equal(Array.from(label).length, 52);
+  assert.equal(label, 'h'.repeat(52));
+});
+
+test('boundary: initialLabel hostname truncates at 42 + " - initial" (10) = 52 exactly', () => {
+  const hostname = 'h'.repeat(42);
+  const label = initialLabel(hostname);
+  assert.equal(label, `${hostname} - initial`);
+  assert.equal(Array.from(label).length, 52);
+});
+
+test('boundary: initialLabel with a 43-char hostname still truncates the hostname portion to 42 before appending the suffix (composed label stays 52)', () => {
+  const hostname = 'h'.repeat(43);
+  const label = initialLabel(hostname);
+  assert.equal(label, `${'h'.repeat(42)} - initial`);
+  assert.equal(Array.from(label).length, 52);
 });
 
 // ---- T-5/T-6: serverDate from #5 --------------------------------------
 
-test('T-5: #5 201 with a Date header -> serverDate is parsed', async () => {
+// 🔴【2026-09-23 訂正・台帳 #61 / R3・2026-09-22 に復元した §9 G-12 の回答
+// （spec v0.55）に合わせる】旧記述は 201 応答が `{key_id}` を返す前提だった
+// が、実サーバーは 201 / 200 とも `backend` / `tradingaccount` /
+// `already_provisioned` の 3 項目のみを返し、`key_id` も鍵の配列も含まない。
+test('T-5: #5 201 with a Date header -> serverDate is parsed (no key_id in response, spec v0.55 G-12)', async () => {
   const mock = await withMockServer((req, res, body) => {
     assert.equal(req.method, 'POST');
     assert.equal(req.url, '/api/v1/me/provision-bt');
     assert.equal(req.headers.authorization, 'Bearer tok-1');
     assert.equal(body.label, 'my-host - initial');
     res.writeHead(201, { 'Content-Type': 'application/json', Date: 'Wed, 09 Sep 2026 12:00:00 GMT' });
-    res.end(JSON.stringify({ key_id: 'a1b2c3d4e5f60718293a4b5c6d7e8f91' }));
+    res.end(JSON.stringify({ backend: 'tradeos-bt', tradingaccount: 'TMP00001', already_provisioned: false }));
   });
   try {
     const api = createTradeosApi({ apiBase: mock.apiBase, userAgent: 'test-ua', connectMs: 2000, totalMs: 2000 });
     const r = await api.provisionBt('tok-1', { label: 'my-host - initial' });
     assert.equal(r.status, 201);
-    assert.equal(r.key_id, 'a1b2c3d4e5f60718293a4b5c6d7e8f91');
+    assert.deepEqual(Object.keys(r).sort(), ['serverDate', 'status'], 'response must carry ONLY status/serverDate — no key_id, no keys array');
     assert.ok(r.serverDate instanceof Date);
     assert.equal(r.serverDate.toISOString(), new Date('Wed, 09 Sep 2026 12:00:00 GMT').toISOString());
   } finally {
@@ -97,7 +135,7 @@ test('T-6: #5 response with no Date header (or unparsable) -> serverDate is null
     res.removeHeader('Date');
     res.setHeader('Content-Type', 'application/json');
     res.writeHead(200);
-    res.end(JSON.stringify({ key_id: 'b2c3d4e5f60718293a4b5c6d7e8f90a1' }));
+    res.end(JSON.stringify({ backend: 'tradeos-bt', tradingaccount: 'TMP00001', already_provisioned: true }));
   });
   try {
     const api = createTradeosApi({ apiBase: mock.apiBase, userAgent: 'test-ua', connectMs: 2000, totalMs: 2000 });
@@ -378,44 +416,49 @@ test('W6: #7b 201 with a non-hex32 key_id throws MALFORMED', async () => {
   }
 });
 
-// ---- W10: #5 provisionBt 200/201 response-shape validation --------------
+// ---- W10 (2026-09-23 訂正・台帳 #61 / R3・spec v0.55 §9 G-12): #5 201/200
+// no longer carries key_id — response-shape validation for it was removed,
+// so these are now regression guards proving odd/legacy-shaped bodies never
+// throw MALFORMED (there is nothing left in the body to validate). ---------
 
-test('W10: #5 201 with a missing key_id throws MALFORMED', async () => {
+test('W10: #5 201 with an empty body ({}) succeeds — no key_id to validate', async () => {
   const mock = await withMockServer((req, res) => {
     res.writeHead(201, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({}));
   });
   try {
     const api = createTradeosApi({ apiBase: mock.apiBase, userAgent: 'test-ua', connectMs: 2000, totalMs: 2000 });
-    await assert.rejects(() => api.provisionBt('tok-1', { label: 'x - initial' }), (err) => {
-      assert.equal(err.code, 'MALFORMED');
-      return true;
-    });
+    const r = await api.provisionBt('tok-1', { label: 'x - initial' });
+    assert.equal(r.status, 201);
+    assert.deepEqual(Object.keys(r).sort(), ['serverDate', 'status']);
   } finally {
     await mock.close();
   }
 });
 
-test('W10: #5 201 with a non-hex32 key_id throws MALFORMED', async () => {
+test('W10: #5 201 with a stray non-hex "key_id" field in the body succeeds — the field is ignored, not validated', async () => {
   const mock = await withMockServer((req, res) => {
     res.writeHead(201, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ key_id: 'not-a-hex-key-id' }));
   });
   try {
     const api = createTradeosApi({ apiBase: mock.apiBase, userAgent: 'test-ua', connectMs: 2000, totalMs: 2000 });
-    await assert.rejects(() => api.provisionBt('tok-1', { label: 'x - initial' }), (err) => {
-      assert.equal(err.code, 'MALFORMED');
-      return true;
-    });
+    const r = await api.provisionBt('tok-1', { label: 'x - initial' });
+    assert.equal(r.status, 201);
+    assert.deepEqual(Object.keys(r).sort(), ['serverDate', 'status'], 'stray key_id in the body must not leak into the return value');
   } finally {
     await mock.close();
   }
 });
 
-// ---- D2 v2.2 (2026-09-11): #5 200 no longer carries a bare key_id --------
-// ("既に採番済み" now returns the same list shape as GET #7). -------------
+// ---- G-12 (2026-09-23 訂正・台帳 #61 / R3・spec v0.55 §9 G-12): #5 200 no
+// longer carries a keys array either — 旧 D2 v2.2 の「200 は GET #7 と同じ
+// 一覧形状を返す」は撤回された。実サーバーは 201 / 200 とも `backend` /
+// `tradingaccount` / `already_provisioned` の 3 項目のみを返す。以下は
+// 旧・新いずれの形状の body が来ても `{status, serverDate}` だけを返し、
+// `keys` を一切抽出しない（extractKeysArray を呼ばない）ことの回帰防止。 --
 
-test('D2-1: #5 200 with a bare array body succeeds (no key_id required) and normalizes entries like GET #7', async () => {
+test('G-12-1: #5 200 with a legacy bare-array body (old D2 v2.2 shape) succeeds without extracting a keys array', async () => {
   const mock = await withMockServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify([
@@ -424,7 +467,6 @@ test('D2-1: #5 200 with a bare array body succeeds (no key_id required) and norm
         label: 'laptop',
         created_at: '2026-09-01T00:00:00Z',
         last_used_at: null,
-        scope: 'bt-full', // unrecognized field — must be dropped (P-7)
       },
     ]));
   });
@@ -432,45 +474,37 @@ test('D2-1: #5 200 with a bare array body succeeds (no key_id required) and norm
     const api = createTradeosApi({ apiBase: mock.apiBase, userAgent: 'test-ua', connectMs: 2000, totalMs: 2000 });
     const r = await api.provisionBt('tok-1', { label: 'my-host - initial' });
     assert.equal(r.status, 200);
-    assert.ok(Array.isArray(r.keys));
-    assert.equal(r.keys.length, 1);
-    assert.deepEqual(Object.keys(r.keys[0]).sort(), ['created_at', 'key_id', 'label', 'last_used_at'].sort());
-    assert.equal(r.keys[0].key_id, 'aaaa1111aaaa1111aaaa1111aaaa1111');
-    assert.equal(r.keys[0].label, 'laptop');
+    assert.deepEqual(Object.keys(r).sort(), ['serverDate', 'status'], 'no `keys` field must ever appear on the return value');
   } finally {
     await mock.close();
   }
 });
 
-test('D2-2: #5 200 with a {keys:[...]} body succeeds identically to a bare array', async () => {
+test('G-12-2: #5 200 with the real server shape ({backend, tradingaccount, already_provisioned}) succeeds', async () => {
   const mock = await withMockServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({
-      keys: [{ key_id: 'bbbb2222bbbb2222bbbb2222bbbb2222', label: 'desktop', created_at: '2026-09-02T00:00:00Z', last_used_at: null }],
-    }));
+    res.end(JSON.stringify({ backend: 'tradeos-bt', tradingaccount: 'TMP00001', already_provisioned: true }));
   });
   try {
     const api = createTradeosApi({ apiBase: mock.apiBase, userAgent: 'test-ua', connectMs: 2000, totalMs: 2000 });
     const r = await api.provisionBt('tok-1', { label: 'my-host - initial' });
     assert.equal(r.status, 200);
-    assert.equal(r.keys.length, 1);
-    assert.equal(r.keys[0].key_id, 'bbbb2222bbbb2222bbbb2222bbbb2222');
+    assert.deepEqual(Object.keys(r).sort(), ['serverDate', 'status']);
   } finally {
     await mock.close();
   }
 });
 
-test('D2-3: #5 200 with an empty array / key_id-less elements never throws MALFORMED (before-fix regression guard)', async () => {
+test('G-12-3: #5 200 with an empty body ({}) never throws MALFORMED (before-fix regression guard)', async () => {
   const mock = await withMockServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify([{ label: 'no-key-id-field', created_at: '2026-09-01T00:00:00Z' }]));
+    res.end(JSON.stringify({}));
   });
   try {
     const api = createTradeosApi({ apiBase: mock.apiBase, userAgent: 'test-ua', connectMs: 2000, totalMs: 2000 });
     const r = await api.provisionBt('tok-1', { label: 'x - initial' });
     assert.equal(r.status, 200);
-    assert.equal(r.keys.length, 1);
-    assert.equal(r.keys[0].key_id, undefined);
+    assert.deepEqual(Object.keys(r).sort(), ['serverDate', 'status']);
   } finally {
     await mock.close();
   }
@@ -487,10 +521,13 @@ test('D2-5: normalizeLabel keeps the ASCII allow-list (letters/digits/space/._-)
   assert.equal(normalizeLabel('My Host_01.local-x'), 'My Host_01.local-x');
 });
 
-test('D2-6: initialLabel() output validates against the server label regex (parens no longer present)', () => {
+// 🔴【2026-09-23 訂正・台帳 #61 / R3・spec v0.55 §1.3 / §5 #2a・#54 D-12】
+// サーバーの実際の label 上限は 52（ApiKeyService.MAX_REQUESTED_LABEL_CODE_POINTS
+// / BtApiKeyController.LABEL_PATTERN {1,52}）。旧記述の {1,64} 近似は撤回。
+test('D2-6: initialLabel() output validates against the server label regex (52-char ceiling, parens no longer present)', () => {
   // Approximation of the server's Java regex
-  // \A[\p{IsAlphabetic}\p{IsDigit}　 ._-]{1,64}\z using JS \p{L}/\p{N}.
-  const SERVER_LABEL_REGEX = /^[\p{L}\p{N}　 ._-]{1,64}$/u;
+  // \A[\p{IsAlphabetic}\p{IsDigit}　 ._-]{1,52}\z using JS \p{L}/\p{N}.
+  const SERVER_LABEL_REGEX = /^[\p{L}\p{N}　 ._-]{1,52}$/u;
   assert.ok(SERVER_LABEL_REGEX.test(initialLabel('my-laptop')));
   assert.ok(SERVER_LABEL_REGEX.test(initialLabel('h'.repeat(60))));
   assert.ok(SERVER_LABEL_REGEX.test(initialLabel('')));
@@ -511,13 +548,12 @@ test('D2-7: #5 400 invalid_label retries once with label omitted, then succeeds'
     assert.equal(callCount, 2);
     assert.ok(!('label' in body), 'retry must omit label entirely');
     res.writeHead(201, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ key_id: 'cccc3333cccc3333cccc3333cccc3333' }));
+    res.end(JSON.stringify({ backend: 'tradeos-bt', tradingaccount: 'TMP00001', already_provisioned: false }));
   });
   try {
     const api = createTradeosApi({ apiBase: mock.apiBase, userAgent: 'test-ua', connectMs: 2000, totalMs: 2000 });
     const r = await api.provisionBt('tok-1', { label: 'bad(label)' });
     assert.equal(r.status, 201);
-    assert.equal(r.key_id, 'cccc3333cccc3333cccc3333cccc3333');
     assert.equal(callCount, 2, 'exactly one retry — no more');
   } finally {
     await mock.close();

@@ -12,9 +12,15 @@
 // secret).
 //
 // Endpoints (spec §1.3, confirmed contract — see spec.md "確定済みの契約値"):
-//   #5  POST {apiBase}/me/provision-bt   — idempotent provision + first key.
-//        201 = newly provisioned this call (K0) / 200 = already provisioned.
-//        Response body never carries a raw key (G-3, 2026-09-09 decision).
+//   #5  POST {apiBase}/me/provision-bt   — idempotent provision of the
+//        backend/tradingaccount ONLY. Issues no key (key issuance is #7b's
+//        job — 🔴【2026-09-23 訂正・台帳 #61 / R3 — 2026-09-22 に復元した §9
+//        G-12 の回答（spec v0.55）に合わせる】旧記述「+ first key（K0）」は
+//        撤回する。201 = newly provisioned this call / 200 = already
+//        provisioned. Response body carries NEITHER `key_id` NOR a keys
+//        array either way — real server
+//        (`atras.product.tradeosapi/.../auth/ProvisionBtController.java:89-95`)
+//        returns only `backend` / `tradingaccount` / `already_provisioned`.
 //   #7  GET  {apiBase}/me/bt-apikey      — metadata only, enabled keys only.
 //   #7b POST {apiBase}/me/bt-apikey      — reissue/rotate; only endpoint
 //        that ever returns a raw key, and only once per response.
@@ -45,7 +51,26 @@ const DEFAULT_TOTAL_MS = 30_000;
 // lockstep with the server's unicode character-class semantics. Any other
 // character (including the server-accepted unicode letters/digits and the
 // full-width space) is replaced with '_', not dropped.
+// 🔴【2026-09-23 訂正・台帳 #61 / R3・spec v0.55 §1.3 / §5 #2a・#54 D-12】
+// 旧記述の length quantifier `{1,64}` は撤回する。実サーバー
+// (`atras.framework.core/.../service/ApiKeyService.java:138-139` の
+// `MAX_REQUESTED_LABEL_CODE_POINTS = 64 − "tradeos:sso:".length(12) = 52`、
+// および `atras.product.tradeosapi/.../auth/BtApiKeyController.java:142-143`
+// の `LABEL_PATTERN = \A[...]{1,52}\z`）は要求 label の上限を 52 code point
+// とする。この定数は下記 LABEL_MAX_CODE_POINTS に一本化する。
 const ALLOWED_LABEL_CHAR = /^[A-Za-z0-9 ._-]$/;
+
+// -- label length bounds (spec §1.3 / §5 #2a v0.55) --------------------
+//
+// 🔴 送る側（#7b request label の上限）と読む側（sanitizeLabel、下記）は非
+// 対称。読む側の 64 はサーバーが「他端末が付けた label」をそのまま返しうる
+// 表示安全化の上限であり、送る側の 52 を下げても読む側を下げてはならない
+// （読む側は下げると他端末由来の正当な長い label を切り詰めすぎる）。
+const LABEL_MAX_CODE_POINTS = 52; // #7b request label ceiling (server: BtApiKeyController LABEL_PATTERN {1,52})
+const INITIAL_LABEL_SUFFIX = ' - initial'; // ASCII-only — length === code point count
+// #5 の label（hostname + INITIAL_LABEL_SUFFIX）が合成後も LABEL_MAX_CODE_POINTS
+// を超えないよう、hostname 側をあらかじめこの分だけ短く切る（42 = 52 − 10）。
+const INITIAL_HOSTNAME_MAX_CODE_POINTS = LABEL_MAX_CODE_POINTS - INITIAL_LABEL_SUFFIX.length;
 
 /**
  * Normalize a raw hostname per the shared rule:
@@ -53,7 +78,9 @@ const ALLOWED_LABEL_CHAR = /^[A-Za-z0-9 ._-]$/;
  *   - replace every character outside the ASCII allow-list (letters,
  *     digits, space, '.', '_', '-') with '_' — see ALLOWED_LABEL_CHAR above
  * Does NOT truncate and does NOT substitute 'unknown-host' — callers do
- * that at their own length (54 for #5, 64 for #7b).
+ * that at their own length (INITIAL_HOSTNAME_MAX_CODE_POINTS=42 for #5,
+ * LABEL_MAX_CODE_POINTS=52 for #7b — 🔴【2026-09-23 訂正・台帳 #61 / R3】
+ * 旧記述「54 for #5, 64 for #7b」は撤回・spec v0.55 §1.3 / §5 #2a）。
  * @param {string} hostname
  * @returns {string}
  */
@@ -77,23 +104,27 @@ function truncateCodePoints(s, n) {
 }
 
 /**
- * #7b label: normalize(hostname), truncate to 64 code points, 'unknown-host'
- * if empty after that.
+ * #7b label: normalize(hostname), truncate to LABEL_MAX_CODE_POINTS (52)
+ * code points, 'unknown-host' if empty after that.
+ * 🔴【2026-09-23 訂正・台帳 #61 / R3・spec v0.55 §1.3 / §5 #2a・#54 D-12】
+ * 旧記述「truncate to 64 code points」は撤回する — 実サーバーの要求 label
+ * 上限は 52 code point（ApiKeyService.MAX_REQUESTED_LABEL_CODE_POINTS）。
  * @param {string} [hostname] defaults to os.hostname()
  * @returns {string}
  */
 export function reissueLabel(hostname = os.hostname()) {
-  const truncated = truncateCodePoints(normalizeLabel(hostname), 64);
+  const truncated = truncateCodePoints(normalizeLabel(hostname), LABEL_MAX_CODE_POINTS);
   return truncated || 'unknown-host';
 }
 
 /**
- * #5 label: normalize(hostname), truncate to 54 code points BEFORE
- * appending ' - initial' (10 chars) so the composed label never exceeds 64
+ * #5 label: normalize(hostname), truncate to INITIAL_HOSTNAME_MAX_CODE_POINTS
+ * (42) code points BEFORE appending INITIAL_LABEL_SUFFIX (' - initial', 10
+ * chars) so the composed label never exceeds LABEL_MAX_CODE_POINTS (52)
  * (A-131 / N-3 / R-W140 — truncating the composed string instead would
  * silently drop the ' - initial' suffix for long hostnames, and truncating
- * AFTER appending risks a 74-char label that #5 rejects with 400, which
- * would permanently strand that device out of first-time provisioning).
+ * AFTER appending risks a label #5 rejects with 400, which would
+ * permanently strand that device out of first-time provisioning).
  * Empty-after-truncation becomes 'unknown-host' BEFORE the suffix is
  * appended (W157: an empty string is otherwise interpreted server-side as
  * "omitted", which would silently drop the ' - initial' marker).
@@ -102,13 +133,18 @@ export function reissueLabel(hostname = os.hostname()) {
  * `label` value-domain regex, so
  * EVERY first-time provisioning call was rejected with 400 `invalid_label`.
  * ' - initial' uses only characters in ALLOWED_LABEL_CHAR above.
+ * 🔴【2026-09-23 訂正・台帳 #61 / R3・spec v0.55 §1.3 / §5 #2a・#54 D-12】
+ * 旧記述「truncate to 54 code points」「so the composed label never exceeds
+ * 64」は撤回する（52/42 に改訂）。⚠️ #5 は現契約では label を読まずに捨てる
+ * （§9 G-12・G-17）ため、この関数の出力は事実上サーバーに効かないが、将来
+ * #5 が label を読むよう戻った場合に備え値域を維持する。
  * @param {string} [hostname] defaults to os.hostname()
  * @returns {string}
  */
 export function initialLabel(hostname = os.hostname()) {
-  const truncated = truncateCodePoints(normalizeLabel(hostname), 54);
+  const truncated = truncateCodePoints(normalizeLabel(hostname), INITIAL_HOSTNAME_MAX_CODE_POINTS);
   const base = truncated || 'unknown-host';
-  return `${base} - initial`;
+  return `${base}${INITIAL_LABEL_SUFFIX}`;
 }
 
 /**
@@ -122,6 +158,10 @@ export function initialLabel(hostname = os.hostname()) {
  * to make the value safe to display, not to re-derive a hostname-shaped
  * value (R-W131 — this file's own contract; auth-guidance.js keeps its own
  * duplicate `sanitizeIdentityLabel` for the same reason as a leaf module).
+ * 🔴【2026-09-23・台帳 #61 / R3】この 64 は LABEL_MAX_CODE_POINTS（52・request
+ * label の送出側上限）を下げても連動させない — ここは他端末が付けた
+ * label を「読む」側の表示安全化上限であり、送出側を下げても他端末由来の
+ * 正当な長い label まで切り詰めすぎてはならない（非対称は意図的）。
  * @param {unknown} raw
  * @returns {string}
  */
@@ -139,10 +179,13 @@ export function sanitizeLabel(raw) {
 /**
  * Extract a well-formed keys array from either a bare-array or `{keys:[...]}`
  * response body, normalizing each entry to key_id/label/created_at/
- * last_used_at (P-7 allowlist — never forwards unrecognized fields). Shared
- * by GET #7 (`listKeys`) and #5's 200 response (D2 v2.2, 2026-09-11 — "既に
- * 採番済み" now returns the same list shape as GET #7 instead of a bare
- * `{key_id}`).
+ * last_used_at (P-7 allowlist — never forwards unrecognized fields). Used by
+ * GET #7 (`listKeys`) only.
+ * 🔴【2026-09-23 訂正・台帳 #61 / R3・spec v0.55 §9 G-12】旧記述「Shared by
+ * GET #7 and #5's 200 response (既に採番済み" now returns the same list
+ * shape as GET #7)」は撤回する — #5 は 201 / 200 とも鍵の配列を返さない
+ * （`backend`/`tradingaccount`/`already_provisioned` の 3 鍵のみ）ため、
+ * `provisionBt()` はこの関数を呼ばない。
  * @param {any} json
  * @returns {Array<{key_id: string|undefined, label: string|null, created_at: string|null, last_used_at: string|null}>}
  */
@@ -342,12 +385,23 @@ export function createTradeosApi({
   /**
    * #5 POST /me/provision-bt.
    *
-   * 🔴 D2 v2.2 (2026-09-11): 201 (newly provisioned this call) still returns
-   * `{key_id}` (32-hex). 200 (already provisioned) NO LONGER returns a bare
-   * `key_id` — it returns the SAME list shape as GET #7 (bare array or
-   * `{keys:[...]}`, enabled keys only, `created_at DESC`). Callers must NOT
-   * assume `key_id` is present on a 200 response (G-3 — the response body
-   * never carries a raw key either way).
+   * 🔴🔴【2026-09-23 訂正・台帳 #61 / R3・2026-09-22 に復元した §9 G-12 の
+   * 回答（spec v0.55 §5 #2a）に合わせる】旧記述「201 (newly provisioned this
+   * call) still returns `{key_id}` (32-hex). 200 (already provisioned) …
+   * returns the SAME list shape as GET #7」は撤回する。
+   *
+   * 実サーバー（`atras.product.tradeosapi/.../auth/ProvisionBtController.java:89-95`）
+   * は 201 / 200 のいずれも body が `backend` / `tradingaccount` /
+   * `already_provisioned` の 3 項目のみで、`key_id` も鍵の配列も一切含まない
+   * — #5 はもう鍵を発行しない（鍵の発行は #7b の専任）。よって戻り値は
+   * 201 / 200 とも `{status, serverDate}` のみで、`key_id` / `keys` の形状
+   * 検証は行わない（検証する対象が存在しない）。
+   *
+   * `label` は要求に付けても構わないが、サーバーは本体を一度も参照せずに
+   * 捨てる（`ProvisionBtController.java:69` の `@RequestBody` は本体で未
+   * 参照）— 鍵を作らないので label の行き先が無い。したがって理論上
+   * `invalid_label` は #5 からは返らなくなったが、下記の一回リトライ機構は
+   * 将来の再導入・別経路からの 400 に備えてそのまま残す（デグレなし）。
    *
    * 🔴 W-invalid-label (D2 v2.2): if the server rejects `label` itself (400
    * `invalid_label` — checked before `not_provisioned`), retry EXACTLY ONCE
@@ -356,8 +410,7 @@ export function createTradeosApi({
    * `err.code === 'invalid_label'` rather than retrying again.
    * @param {string} token access_token (never logged)
    * @param {{label?: string}} args
-   * @returns {Promise<{status: 201, key_id: string, serverDate: Date|null}
-   *   | {status: 200, keys: Array<{key_id: string|undefined, label: string|null, created_at: string|null, last_used_at: string|null}>, serverDate: Date|null}>}
+   * @returns {Promise<{status: 201|200, serverDate: Date|null}>}
    */
   async function provisionBt(token, { label } = {}) {
     const url = new URL(`${base}/me/provision-bt`);
@@ -382,22 +435,10 @@ export function createTradeosApi({
 
     const serverDate = parseServerDate(headers);
 
-    if (status === 201) {
-      const key_id = json && typeof json.key_id === 'string' ? json.key_id : undefined;
-      // 🔴 W10: #7b（reissueKey）と同じ形状検証。key_id は 32 桁 hex でなければ
-      // MALFORMED として throw する（本文は載せない・R-W23 と同じ理由）。
-      if (!key_id || !/^[0-9a-f]{32}$/i.test(key_id)) {
-        throw new TradeosApiError('TradeOS API #5 の応答形式が不正です。', { status, code: 'MALFORMED' });
-      }
-      return { status, key_id, serverDate };
-    }
-    if (status === 200) {
-      // 🔴 GET #7 と同じ抽出（bare array / {keys:[...]} 両対応）。中身が配列で
-      // ありさえすれば成功として扱う — 空配列・key_id 欠落要素があっても
-      // MALFORMED にしない（一覧の正は GET #7 が持つ・この応答の keys は
-      // 参考情報）。
-      const keys = extractKeysArray(json);
-      return { status, keys, serverDate };
+    // 🔴【2026-09-23 訂正・台帳 #61 / R3】201 / 200 とも body に key_id / keys
+    // は無い（§9 G-12）ため、ここでは status と serverDate だけを返す。
+    if (status === 201 || status === 200) {
+      return { status, serverDate };
     }
 
     const { code } = extractErrorCode(json);

@@ -178,7 +178,11 @@ function makeTradeosApi(overrides = {}) {
     provisionBt: async (token, opts) => {
       calls.provisionBt.push({ token, opts });
       if (overrides.provisionBt) return overrides.provisionBt(token, opts, calls);
-      return { status: 201, key_id: 'K0', serverDate: new Date(1_700_000_000_000) };
+      // 🔴【2026-09-23・台帳 #61 / R3・spec v0.55 §9 G-12】実サーバーの契約に
+      // 合わせた既定モック: #5 は 201/200 とも key_id を返さない
+      // （tradeos-api.js の provisionBt() 参照）。K0 前提の個別シナリオは各
+      // test の apiOverrides.provisionBt で明示的に旧契約形状を再現している。
+      return { status: 201, serverDate: new Date(1_700_000_000_000) };
     },
     listKeys: async (token) => {
       calls.listKeys.push({ token });

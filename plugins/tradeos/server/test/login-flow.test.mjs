@@ -149,7 +149,12 @@ function makeTradeosApi(overrides = {}) {
     provisionBt: async (token, opts) => {
       calls.provisionBt.push({ token, opts });
       if (overrides.provisionBt) return overrides.provisionBt(token, opts, calls);
-      return { status: 201, key_id: 'K0', serverDate: new Date(1_700_000_000_000) };
+      // 🔴【2026-09-23・台帳 #61 / R3・spec v0.55 §9 G-12】実サーバーの契約に
+      // 合わせた既定モック: #5 は 201/200 とも key_id を返さない
+      // （tradeos-api.js の provisionBt() 参照）。旧 K0 前提の個別シナリオ
+      // （(A') / (C-0) 等）は各 test の apiOverrides.provisionBt で明示的に
+      // 旧契約形状を再現しているため、ここを変えても壊れない。
+      return { status: 201, serverDate: new Date(1_700_000_000_000) };
     },
     listKeys: async (token) => {
       calls.listKeys.push({ token });
@@ -338,6 +343,42 @@ describe('D-8 decide() branches', () => {
     assert.equal(done.kind, 'done');
     assert.equal(tradeosApi._calls.reissueKey[0].opts.key_id, undefined);
     assert.ok(tradeosApi._calls.reissueKey[0].opts.label, 'label must always be present (H1)');
+  });
+
+  // 🔴【2026-09-23・台帳 #61 / R3・spec v0.55 §9 G-12】実サーバー契約
+  // (`ProvisionBtController.java:89-95`) を再現する e2e: #5 は 201 でも
+  // key_id を一切返さず（body は backend/tradingaccount/already_provisioned
+  // のみ）、GET #7 が空配列（初回端末）なら decide() は kind 'A' に落ちる
+  // （K0 が null のため kind "A'" の分岐には入らない）— reissueKey は
+  // key_id なしで呼ばれ、応答の key_id で keymeta が書かれてログインが
+  // 完了することを、ディスク上の keymeta ファイルまで確認する。
+  test('初回ログイン: #5=201(key_idなし) + GET#7=空配列 -> reissueKeyをkey_idなしで呼び、keymetaが書かれて完了する', async () => {
+    const { flow, tradeosApi, dir } = setupFlow({
+      apiOverrides: {
+        provisionBt: async () => ({ status: 201, serverDate: new Date(1_700_000_000_000) }),
+        listKeys: async () => [],
+        reissueKey: async (token, opts) => ({ status: 201, api_key: 'shiny-first', key_id: 'ISSUED-FIRST' }),
+      },
+    });
+
+    const offered = await flow.enter({ surface: 'tty' });
+    assert.equal(offered.kind, 'confirm_required'); // 初回 provisioning は surface に関わらず同意 gate が必ず立つ
+
+    const done = await flow.enter({ surface: 'tty', confirm: true });
+    assert.equal(done.kind, 'done');
+    assert.equal(done.keyId, 'ISSUED-FIRST');
+
+    assert.equal(tradeosApi._calls.provisionBt.length, 1);
+    assert.equal(tradeosApi._calls.listKeys.length, 1);
+    assert.equal(tradeosApi._calls.reissueKey.length, 1);
+    assert.equal(tradeosApi._calls.reissueKey[0].opts.key_id, undefined);
+    assert.ok(tradeosApi._calls.reissueKey[0].opts.label, 'label must always be present (H1)');
+
+    const keymetaFile = path.join(dir, 'oidc-keymeta.json');
+    assert.ok(fs.existsSync(keymetaFile), 'keymeta file must be written on completion');
+    const keymeta = JSON.parse(fs.readFileSync(keymetaFile, 'utf8'));
+    assert.equal(keymeta.key_id, 'ISSUED-FIRST');
+    assert.equal(keymeta.route, 'issue');
   });
 
   test("(A'): #5=201 key_id present & enabled in L is reclaimed without confirmation", async () => {
