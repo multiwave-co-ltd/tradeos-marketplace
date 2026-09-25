@@ -46,18 +46,22 @@ import {
 
 import { RT_TOOLS_FALLBACK, RT_TOOL_PREFIX } from './rt-tools.js';
 
-// ── Credential resolution: argv > plugin-option env > plain env ───────────
+// ── Credential resolution: env > argv (backward compat) ──────────────────
 // (Claude Code plugin variant. The .mcpb variant takes argv only.)
+// .mcp.json passes the credentials through env (TRADEOS_USERNAME /
+// TRADEOS_PASSWORD) so the password never appears in the process's argv,
+// which any local user can read via `ps`. Positional args are still
+// accepted for manual runs and older launch configs.
 const rawArgs = process.argv.slice(2);
 const SETUP_MODE = rawArgs.includes('--setup');
 const positional = rawArgs.filter((a) => !a.startsWith('-'));
-const USERNAME = positional[0]
+const USERNAME = process.env.TRADEOS_USERNAME
   || process.env.CLAUDE_PLUGIN_OPTION_TRADEOS_USERNAME
-  || process.env.TRADEOS_USERNAME
+  || positional[0]
   || '';
-const PASSWORD = positional[1]
+const PASSWORD = process.env.TRADEOS_PASSWORD
   || process.env.CLAUDE_PLUGIN_OPTION_TRADEOS_PASSWORD
-  || process.env.TRADEOS_PASSWORD
+  || positional[1]
   || '';
 
 // --- F7: TLS certificate verification -------------------------------------
