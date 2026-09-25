@@ -1,7 +1,10 @@
 // TradeOS MCP Proxy — stdio ↔ Streamable HTTP
 // Node.js built-ins only. No npm dependencies required.
 //
-// Usage (server, legacy / 従来方式): node index.js <USERNAME> <PASSWORD>
+// Usage (server, legacy / 従来方式, manual run): node index.js <USERNAME> <PASSWORD>
+// Usage (server, legacy / 従来方式, plugin): `.mcp.json` passes user_config
+//   through `env` (TRADEOS_USERNAME / TRADEOS_PASSWORD), not `args` — see
+//   the credential-resolution comment below (SAC 指摘②).
 // Usage (server, TradeOS ログイン / OIDC): node index.js          ← 資格情報を渡さない
 // Usage (interactive setup): node index.js --setup [--legacy]
 //
@@ -10,9 +13,9 @@
 // impl-blueprint.md §1.3 G6). The multiplexer + OIDC wiring logic below is
 // intentionally byte-for-byte the SAME shape as the `.mcpb` build — the ONLY
 // differences are:
-//   (a) credential resolution (argv > CLAUDE_PLUGIN_OPTION_* > plain env,
-//       vs. the `.mcpb`'s argv-only resolution — Claude Desktop has no other
-//       source), and
+//   (a) credential resolution (TRADEOS_* env > CLAUDE_PLUGIN_OPTION_* > positional
+//       argv — same order as plugin v0.2.2 on main — vs. the `.mcpb`'s
+//       TRADEOS_* env > argv; SAC 指摘② 2026-09-25), and
 //   (b) the `--setup` / `--setup --legacy` interactive CLI entry point, which
 //       has no equivalent in `.mcpb` (Claude Desktop has no CLI).
 // There is no sync script, so re-derive rather than hand-editing when the
@@ -110,10 +113,16 @@ function fileNonEmpty(path) {
   }
 }
 
-// --- Credential resolution: argv > CLAUDE_PLUGIN_OPTION_* env > plain env --
-// (Claude Code plugin variant. The `.mcpb` variant takes argv only, since
-// Claude Desktop has no other credential source — see the `.mcpb` index.js
-// header for why `legacyCacheExists` is always false there but not here.)
+// --- Credential resolution: CLAUDE_PLUGIN_OPTION_* env > plain env > argv --
+// (Claude Code plugin variant. `.mcp.json` now substitutes `user_config`
+// through `env` — TRADEOS_USERNAME / TRADEOS_PASSWORD — NOT through `args`,
+// so a value in argv sits in this process's command line and is readable by
+// any local user via `ps`; env vars are not (R-9 #? SAC 指摘②). Positional
+// argv is kept ONLY as a fallback for manual `node index.js <user> <pass>`
+// runs and older `.mcp.json`/manifest configs that still substitute through
+// `args`. The `.mcpb` variant mirrors this same env > argv order — see the
+// `.mcpb` index.js header for why `legacyCacheExists` is always false there
+// but not here.)
 //
 // `--setup` / `--legacy` are flags, not credential positionals: they are
 // stripped before USERNAME/PASSWORD are read off the remaining argv.
@@ -142,13 +151,13 @@ if (UNKNOWN_FLAGS.length > 0) {
 // comment above — so this asymmetry was plugin-only).
 const positional = rawArgs.filter((a) => a !== '--setup' && a !== '--legacy');
 
-const USERNAME = positional[0]
+const USERNAME = process.env.TRADEOS_USERNAME
   || process.env.CLAUDE_PLUGIN_OPTION_TRADEOS_USERNAME
-  || process.env.TRADEOS_USERNAME
+  || positional[0]
   || '';
-const PASSWORD = positional[1]
+const PASSWORD = process.env.TRADEOS_PASSWORD
   || process.env.CLAUDE_PLUGIN_OPTION_TRADEOS_PASSWORD
-  || process.env.TRADEOS_PASSWORD
+  || positional[1]
   || '';
 
 // --- D-1: auth mode --------------------------------------------------------
@@ -233,10 +242,12 @@ if (IS_OIDC && !OIDC_ISSUER.startsWith('https://')) {
 const TRADEOS_API_BASE = (process.env.TRADEOS_API_BASE || '').trim() || DEFAULT_API_BASE;
 
 // 🔴 D-2 / A-68: the `.mcpb` supplies `browser` through manifest
-// server.mcp_config.env; `plugin.json`'s `mcpServers` is a bare string
-// reference to `.mcp.json` with no place to put an env block (spec §4.2 D-2),
-// so this build has NO env to set and always falls through to the shared
-// fallback `device`.
+// server.mcp_config.env. `.mcp.json` DOES have an `env` block now (SAC 指摘②
+// added one to carry TRADEOS_USERNAME/TRADEOS_PASSWORD), but it deliberately
+// does NOT also set TRADEOS_OIDC_FLOW there — that remains a distribution
+// design choice (spec §4.2 D-2), not a technical limitation, so this build
+// still falls through to the shared fallback `device` unless an operator
+// sets TRADEOS_OIDC_FLOW explicitly.
 const FLOW_ENV = (process.env.TRADEOS_OIDC_FLOW || '').trim();
 let OIDC_FLOW = 'device';
 if (FLOW_ENV === 'browser' || FLOW_ENV === 'device') {

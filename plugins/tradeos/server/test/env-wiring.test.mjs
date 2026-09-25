@@ -2,8 +2,8 @@
 // PLUGIN distribution.
 //
 // 🔴 These spawn the REAL `index.js` as a child process for the same reason
-// the `.mcpb` suite does: the credential-resolution chain (argv >
-// CLAUDE_PLUGIN_OPTION_* > plain env), the `--setup`/`--legacy` flag
+// the `.mcpb` suite does: the credential-resolution chain (TRADEOS_* env >
+// CLAUDE_PLUGIN_OPTION_* > positional argv), the `--setup`/`--legacy` flag
 // stripping, and whether TRADEOS_BD_MCP_URL actually reaches `doRequest`
 // (A-90) cannot be unit-tested — they are properties of the module-scope
 // wiring in `index.js` itself.
@@ -74,12 +74,29 @@ function runWith({ env = {}, argv = [], home, stdin = '', keepOpen = false, unti
   });
 }
 
-// --- Credential resolution (plugin-specific: argv > CLAUDE_PLUGIN_OPTION_* > env) --
+// --- Credential resolution: TRADEOS_* env > CLAUDE_PLUGIN_OPTION_* > argv ---
+// 🔴 SAC 指摘②: `.mcp.json` now substitutes `user_config` through `env`
+// (TRADEOS_USERNAME / TRADEOS_PASSWORD), NOT `args` — a value in argv sits
+// in this process's command line and is readable by any local user via
+// `ps`; env vars are visible only to the same user and root (`ps eww`). Positional argv is kept ONLY as a fallback for
+// manual runs / older configs (env > argv, same shape as the `.mcpb` fix).
 
-test('positional argv credentials win over CLAUDE_PLUGIN_OPTION_* and plain env', async () => {
+test('SAC②(1): env (CLAUDE_PLUGIN_OPTION_*) alone resolves to legacy even with no positional argv', async () => {
   const home = makeHome();
   const { code, err } = await runWith({
-    argv: ['argv-user', 'argv-pass'],
+    env: {
+      CLAUDE_PLUGIN_OPTION_TRADEOS_USERNAME: 'plugin-opt-user',
+      CLAUDE_PLUGIN_OPTION_TRADEOS_PASSWORD: 'plugin-opt-pass',
+    },
+    home,
+  });
+  assert.equal(code, 0, err);
+  assert.match(err, /mode=legacy source=plugin-option/);
+});
+
+test('CLAUDE_PLUGIN_OPTION_* wins over plain env when both are set', async () => {
+  const home = makeHome();
+  const { code, err } = await runWith({
     env: {
       CLAUDE_PLUGIN_OPTION_TRADEOS_USERNAME: 'plugin-opt-user',
       CLAUDE_PLUGIN_OPTION_TRADEOS_PASSWORD: 'plugin-opt-pass',
@@ -92,22 +109,7 @@ test('positional argv credentials win over CLAUDE_PLUGIN_OPTION_* and plain env'
   assert.match(err, /mode=legacy source=plugin-option/);
 });
 
-test('CLAUDE_PLUGIN_OPTION_* wins over plain env when argv is absent', async () => {
-  const home = makeHome();
-  const { code, err } = await runWith({
-    env: {
-      CLAUDE_PLUGIN_OPTION_TRADEOS_USERNAME: 'plugin-opt-user',
-      CLAUDE_PLUGIN_OPTION_TRADEOS_PASSWORD: 'plugin-opt-pass',
-      TRADEOS_USERNAME: 'plain-env-user',
-      TRADEOS_PASSWORD: 'plain-env-pass',
-    },
-    home,
-  });
-  assert.equal(code, 0, err);
-  assert.match(err, /mode=legacy source=plugin-option/);
-});
-
-test('plain env is the last resort when neither argv nor CLAUDE_PLUGIN_OPTION_* is set', async () => {
+test('SAC②(3): plain env is used when neither CLAUDE_PLUGIN_OPTION_* nor argv is set (後方互換)', async () => {
   const home = makeHome();
   const { code, err } = await runWith({
     env: { TRADEOS_USERNAME: 'plain-env-user', TRADEOS_PASSWORD: 'plain-env-pass' },
@@ -115,6 +117,39 @@ test('plain env is the last resort when neither argv nor CLAUDE_PLUGIN_OPTION_* 
   });
   assert.equal(code, 0, err);
   assert.match(err, /mode=legacy source=plugin-option/);
+});
+
+test('SAC②(3b): positional argv is the last-resort fallback when no env at all is set (手動起動・旧設定)', async () => {
+  const home = makeHome();
+  const { code, err } = await runWith({ argv: ['argv-user', 'argv-pass'], home });
+  assert.equal(code, 0, err);
+  assert.match(err, /mode=legacy source=plugin-option/);
+});
+
+test('SAC②(2): an unexpanded ${user_config...} literal in env is treated as empty and falls to OIDC', async () => {
+  const home = makeHome();
+  const { code, err } = await runWith({
+    env: {
+      TRADEOS_USERNAME: '${user_config.tradeos_username}',
+      TRADEOS_PASSWORD: '${user_config.tradeos_password}',
+    },
+    home,
+  });
+  assert.equal(code, 0, err);
+  assert.match(err, /mode=oidc/);
+  assert.match(err, /WARNING/);
+});
+
+test('SAC②(4): env wins over positional argv even when argv is a garbage unexpanded placeholder', async () => {
+  const home = makeHome();
+  const { code, err } = await runWith({
+    argv: ['${user_config.tradeos_username}', '${user_config.tradeos_password}'],
+    env: { TRADEOS_USERNAME: 'plain-env-user', TRADEOS_PASSWORD: 'plain-env-pass' },
+    home,
+  });
+  assert.equal(code, 0, err);
+  assert.match(err, /mode=legacy source=plugin-option/);
+  assert.doesNotMatch(err, /WARNING/, '位置引数のプレースホルダは env が優先されるので読まれず、警告も出ない');
 });
 
 test('--setup and --legacy flags are stripped before positional credential resolution', async () => {

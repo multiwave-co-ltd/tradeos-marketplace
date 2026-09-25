@@ -9,8 +9,10 @@
 //     / version.js's PLUGIN_VERSION all agree (D-12)
 //   - `userConfig`: both credential keys stay optional with an empty default
 //     (D-1: both empty -> OIDC by default) and no third key exists
-//   - `.mcp.json` still passes the 2 userConfig values positionally (the
-//     credential-resolution chain `index.js` relies on)
+//   - `.mcp.json` passes the 2 userConfig values through `env`, not `args`
+//     (SAC 指摘②: a value in argv is readable via `ps` by any local user;
+//     env vars are not) — the credential-resolution chain `index.js` relies
+//     on treats this env pair as the primary source, argv as fallback only
 //   - the tool-count arithmetic (BD 44 + RT 9 + local 3 = 56) that the docs
 //     (root README.md) now advertise
 
@@ -62,12 +64,22 @@ test('plugin.json references .mcp.json for the MCP server declaration', () => {
   assert.equal(pluginJson.mcpServers, './.mcp.json');
 });
 
-test('.mcp.json passes both userConfig credentials positionally (unchanged — spec §5 #8: ".mcp.json は変更不要")', () => {
+// 🔴 SAC 指摘②: args にパスワードを渡すと `ps` で他ユーザーから読める。
+// 2 資格情報は env（TRADEOS_USERNAME / TRADEOS_PASSWORD）で渡し、args は
+// server/index.js の path だけにする。
+test('.mcp.json args carries only the server path — no credential ever sits in argv (SAC 指摘②)', () => {
   const args = mcpJson.mcpServers.tradeos.args;
-  assert.equal(args.length, 3);
+  assert.equal(args.length, 1);
   assert.ok(args[0].includes('server/index.js'));
-  assert.ok(args[1].includes('user_config.tradeos_username'));
-  assert.ok(args[2].includes('user_config.tradeos_password'));
+  for (const a of args) {
+    assert.doesNotMatch(a, /user_config\.tradeos_(username|password)/, `args must not carry a credential: ${a}`);
+  }
+});
+
+test('.mcp.json passes both userConfig credentials through env (SAC 指摘②)', () => {
+  const env = mcpJson.mcpServers.tradeos.env;
+  assert.equal(env.TRADEOS_USERNAME, '${user_config.tradeos_username}');
+  assert.equal(env.TRADEOS_PASSWORD, '${user_config.tradeos_password}');
 });
 
 test('tool-count arithmetic matches what the docs advertise (BD 44 + RT 9 + local 3 = 56)', () => {
