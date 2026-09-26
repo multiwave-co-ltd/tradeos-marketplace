@@ -99,6 +99,16 @@ function normalizeForDisplay(s) {
   return String(s).replace(/[\x00-\x1F\x7F]/g, '').slice(0, 64);
 }
 
+// 🔴 2026-09-26 (R3 レビュー④): status 表示は `key=${v}` の template literal
+// が undefined/null をそのまま文字列化する（`key_id=undefined` /
+// `key_id=null`）— 利用者に内部の欠損状態を英語の型名で見せてしまう。null
+// 許容なフィールド（keymeta.key_id/issued_at, last_discard.reason/at/
+// key_id）は必ずこれを通す。空文字列に落とす（email フィールドが既に
+// `?? ''` で同じ空表示をしているのと揃える）。
+function disp(v) {
+  return v === undefined || v === null ? '' : String(v);
+}
+
 export function createLocalTools(ctx) {
   const {
     loginFlow,
@@ -167,7 +177,7 @@ export function createLocalTools(ctx) {
     let km = null;
     try { km = keyProvider.readKeymeta ? keyProvider.readKeymeta() : null; } catch { km = null; }
     if (km) {
-      lines.push(`keymeta.key_id=${km.key_id} keymeta.issued_at=${km.issued_at} keymeta.email=${km.email ?? ''}`);
+      lines.push(`keymeta.key_id=${disp(km.key_id)} keymeta.issued_at=${disp(km.issued_at)} keymeta.email=${disp(km.email)}`);
     } else {
       lines.push('keymeta=none');
     }
@@ -186,7 +196,7 @@ export function createLocalTools(ctx) {
 
     let discard = null;
     try { discard = tokenStore.lastDiscard(); } catch { discard = null; }
-    if (discard) lines.push(`last_discard.reason=${discard.reason} last_discard.at=${discard.at} last_discard.key_id=${discard.keyId}`);
+    if (discard) lines.push(`last_discard.reason=${disp(discard.reason)} last_discard.at=${disp(discard.at)} last_discard.key_id=${disp(discard.keyId)}`);
 
     let authFail = null;
     try { authFail = tokenStore.lastAuthFailure(); } catch { authFail = null; }

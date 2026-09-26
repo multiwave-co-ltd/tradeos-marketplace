@@ -740,6 +740,118 @@ test('D2-F: #7b 400 key_id_required (already-handled branch) does NOT get the re
 });
 
 // ---------------------------------------------------------------------------
+// 2026-09-26 (R3 レビュー①): #7b の 403 email_not_verified / 409 rekeying
+// — provisionFailure() と同じ案内へ揃える（旧実装は無く汎用の case.7+case.4p
+// フォールバックに落ちていた）
+// ---------------------------------------------------------------------------
+
+test('R5-1: #7b 403 email_not_verified ends with kind=failed code=email_not_verified, case.5 (same as provisionFailure), token discarded', async () => {
+  const { flow, tradeosApi } = setupFlow({
+    apiOverrides: {
+      reissueKey: async () => { const e = new Error('x'); e.status = 403; e.code = 'email_not_verified'; throw e; },
+    },
+  });
+  await flow.enter({ surface: 'mcp' });
+  const res = await flow.enter({ surface: 'tty', confirm: true });
+  assert.equal(res.kind, 'failed');
+  assert.equal(res.code, 'email_not_verified');
+  assert.match(res.message, /^\[case\.5\|tty\]$/);
+  assert.doesNotMatch(res.message, /case\.7/);
+  assert.doesNotMatch(res.message, /case\.4p/);
+  assert.equal(tradeosApi._calls.listKeys.length, 1);
+  assert.equal(tradeosApi._calls.reissueKey.length, 1);
+});
+
+test('R5-2: #7b 409 rekeying ends with kind=failed code=rekeying, case.8 variant rekeying (existing wording), token discarded', async () => {
+  const { flow, tradeosApi } = setupFlow({
+    apiOverrides: {
+      reissueKey: async () => { const e = new Error('x'); e.status = 409; e.code = 'rekeying'; throw e; },
+    },
+  });
+  await flow.enter({ surface: 'mcp' });
+  const res = await flow.enter({ surface: 'tty', confirm: true });
+  assert.equal(res.kind, 'failed');
+  assert.equal(res.code, 'rekeying');
+  assert.match(res.message, /case\.8\|tty\|\{"variant":"rekeying"\}/);
+  assert.doesNotMatch(res.message, /case\.7/);
+  assert.doesNotMatch(res.message, /case\.4p/);
+  assert.equal(tradeosApi._calls.listKeys.length, 1);
+  assert.equal(tradeosApi._calls.reissueKey.length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// 2026-09-26: #7b の新エラー2種（409 account_disabled / 429 rate_limited）
+// ---------------------------------------------------------------------------
+
+test('R4-A: #7b 409 account_disabled ends with kind=failed code=account_disabled, case.8 variant account_disabled, token discarded', async () => {
+  const { flow, tradeosApi, tokenStore } = setupFlow({
+    apiOverrides: {
+      reissueKey: async () => { const e = new Error('x'); e.status = 409; e.code = 'account_disabled'; throw e; },
+    },
+  });
+  await flow.enter({ surface: 'mcp' });
+  const res = await flow.enter({ surface: 'tty', confirm: true });
+  assert.equal(res.kind, 'failed');
+  assert.equal(res.code, 'account_disabled');
+  assert.match(res.message, /case\.8\|tty\|\{"variant":"account_disabled"\}/);
+  // N-2: token は take 済み。再 GET も再 POST もしない。
+  assert.equal(tradeosApi._calls.listKeys.length, 1);
+  assert.equal(tradeosApi._calls.reissueKey.length, 1);
+  // discardToken 済みであることの傍証: reissueFailure 経路のどの分岐も
+  // discardToken/endAttempt を通るため、直後の current() は null。
+  assert.equal(tokenStore.current(), null);
+});
+
+test('R4-B: #7b 409 account_disabled does NOT get the reissueUncertain note (not a 5xx/timeout)', async () => {
+  const { flow } = setupFlow({
+    apiOverrides: {
+      reissueKey: async () => { const e = new Error('x'); e.status = 409; e.code = 'account_disabled'; throw e; },
+    },
+  });
+  await flow.enter({ surface: 'mcp' });
+  const res = await flow.enter({ surface: 'tty', confirm: true });
+  assert.doesNotMatch(res.message, /reissueUncertain/);
+});
+
+test('R4-C: #7b 429 rate_limited ends with kind=failed code=rate_limited, case.7 variant rate_limited + retryAfterSec threaded through', async () => {
+  const { flow, tradeosApi } = setupFlow({
+    apiOverrides: {
+      reissueKey: async () => { const e = new Error('x'); e.status = 429; e.code = 'rate_limited'; e.retryAfterSec = 300; throw e; },
+    },
+  });
+  await flow.enter({ surface: 'mcp' });
+  const res = await flow.enter({ surface: 'tty', confirm: true });
+  assert.equal(res.kind, 'failed');
+  assert.equal(res.code, 'rate_limited');
+  assert.match(res.message, /case\.7\|tty\|\{"variant":"rate_limited","retryAfterSec":300\}/);
+  assert.equal(tradeosApi._calls.listKeys.length, 1);
+  assert.equal(tradeosApi._calls.reissueKey.length, 1);
+});
+
+test('R4-D: #7b 429 rate_limited with NO retryAfterSec on the error still resolves (variant present, no retryAfterSec key)', async () => {
+  const { flow } = setupFlow({
+    apiOverrides: {
+      reissueKey: async () => { const e = new Error('x'); e.status = 429; e.code = 'rate_limited'; throw e; },
+    },
+  });
+  await flow.enter({ surface: 'mcp' });
+  const res = await flow.enter({ surface: 'tty', confirm: true });
+  assert.equal(res.code, 'rate_limited');
+  assert.match(res.message, /case\.7\|tty\|\{"variant":"rate_limited"\}/);
+});
+
+test('R4-E: #7b 429 rate_limited does NOT get the reissueUncertain note (429 is not a 5xx/timeout — server issued nothing)', async () => {
+  const { flow } = setupFlow({
+    apiOverrides: {
+      reissueKey: async () => { const e = new Error('x'); e.status = 429; e.code = 'rate_limited'; e.retryAfterSec = 60; throw e; },
+    },
+  });
+  await flow.enter({ surface: 'mcp' });
+  const res = await flow.enter({ surface: 'tty', confirm: true });
+  assert.doesNotMatch(res.message, /reissueUncertain/);
+});
+
+// ---------------------------------------------------------------------------
 // AWAIT_REPLACE reentry
 // ---------------------------------------------------------------------------
 describe('AWAIT_REPLACE reentry', () => {

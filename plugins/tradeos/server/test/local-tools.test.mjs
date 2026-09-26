@@ -135,6 +135,49 @@ describe('tradeos_auth_status', () => {
     assert.match(res.result.content[0].text, /keymeta\.key_id=K1/);
   });
 
+  // 2026-09-26 (R3 レビュー④): km.key_id / km.issued_at が undefined/null の
+  // とき、テンプレートリテラルの素の文字列化で "undefined"/"null" という
+  // 内部の欠損状態を英語の型名でユーザーに見せてはならない。
+  test('keymeta with a missing key_id/issued_at renders empty, never the literal "undefined"/"null"', async () => {
+    const keyProvider = makeKeyProvider({
+      hasKey: () => true,
+      readKeymeta: () => ({ key_id: undefined, issued_at: null, email: 'a@b.c' }),
+    });
+    const { handle } = createLocalTools({
+      loginFlow: { enter: async () => { throw new Error('must not be called'); } },
+      tokenStore: makeTokenStore(),
+      keyProvider,
+      guidance: makeGuidance(),
+      envInfo: { mode: 'oidc', modeSource: 'oidc-cache' },
+    });
+    const res = await handle({ id: 2, params: { name: 'tradeos_auth_status', arguments: {} } });
+    const text = res.result.content[0].text;
+    assert.match(text, /keymeta\.key_id= keymeta\.issued_at= keymeta\.email=a@b\.c/);
+    assert.doesNotMatch(text, /undefined/);
+    assert.doesNotMatch(text, /\bnull\b/);
+  });
+
+  // last_discard.key_id (token-store.js noteDiscard()/lastDiscard()) can
+  // legitimately be `null` for a keyId-less discard (login-flow.js's
+  // abortDiscarded()) — same undefined/null-must-not-render-literally rule.
+  test('last_discard with a null key_id renders empty, never the literal "null"', async () => {
+    const tokenStore = makeTokenStore({
+      lastDiscard: () => ({ reason: 'other', at: '2026-09-26T00:00:00.000Z', keyId: null }),
+    });
+    const { handle } = createLocalTools({
+      loginFlow: { enter: async () => { throw new Error('must not be called'); } },
+      tokenStore,
+      keyProvider: makeKeyProvider(),
+      guidance: makeGuidance(),
+      envInfo: { mode: 'oidc', modeSource: 'oidc-cache' },
+    });
+    const res = await handle({ id: 2, params: { name: 'tradeos_auth_status', arguments: {} } });
+    const text = res.result.content[0].text;
+    assert.match(text, /last_discard\.reason=other last_discard\.at=2026-09-26T00:00:00\.000Z last_discard\.key_id=\s*$/m);
+    assert.doesNotMatch(text, /\bnull\b/);
+    assert.doesNotMatch(text, /undefined/);
+  });
+
   test('surfaces an undelivered device code from a background browser->device fallback (D-3)', async () => {
     const { handle } = createLocalTools({
       loginFlow: { pendingPrompt: () => ({ userCode: 'ABCD-1234', verificationUri: 'https://idp/device' }) },

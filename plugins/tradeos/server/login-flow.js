@@ -490,6 +490,20 @@ export function createLoginFlow(deps) {
   function reissueFailure(e, attempt, surface) {
     const status = e && e.status;
     const code = e && e.code;
+    // 🔴 2026-09-26（R3 レビュー①）: チェック順序（email_verified → label →
+    // key_id 形状 → username 解決 → G1 → 回数制限 → engine）の先頭2つが #7b
+    // でも返り得る — provisionFailure() と同じ案内へ揃える（旧実装はこの2つ
+    // が無く末尾の汎用 case.7+case.4p フォールバックに落ちていた）。
+    if (status === 403 && code === 'email_not_verified') {
+      tokenStore.discardToken(attempt);
+      tokenStore.endAttempt(attempt);
+      return { kind: 'failed', code: 'email_not_verified', message: g('case.5', surface) };
+    }
+    if (status === 409 && code === 'rekeying') {
+      tokenStore.discardToken(attempt);
+      tokenStore.endAttempt(attempt);
+      return { kind: 'failed', code: 'rekeying', message: g('case.8', surface, { variant: 'rekeying' }) };
+    }
     // 🔴 N-2: token は take 済み。再 GET も再 POST もしない
     if ((status === 400 && code === 'key_id_required') || (status === 404 && code === 'key_not_found')) {
       tokenStore.discardToken(attempt);
@@ -502,6 +516,27 @@ export function createLoginFlow(deps) {
       tokenStore.discardToken(attempt);
       tokenStore.endAttempt(attempt);
       return { kind: 'failed', code: 'not_provisioned', message: g('case.8', surface) };
+    }
+    // 🔴 2026-09-26: #7b の 409 account_disabled（G1 偽・口座無効。TMP →
+    // 実口座の差し替え後の旧口座などで返る。再ログインすれば新しい口座へ
+    // 解決されるのが通常）— case.8 の variant。
+    if (status === 409 && code === 'account_disabled') {
+      tokenStore.discardToken(attempt);
+      tokenStore.endAttempt(attempt);
+      return { kind: 'failed', code: 'account_disabled', message: g('case.8', surface, { variant: 'account_disabled' }) };
+    }
+    // 🔴 2026-09-26: #7b の 429 rate_limited（global_id 単位1時間5回の上限）
+    // — case.7 の variant。aux.reissueUncertain（サーバー側で鍵が発行され
+    // ている可能性の一文）は付けない — 上限に達しただけでサーバーは何も
+    // 発行していない。
+    if (status === 429 && code === 'rate_limited') {
+      tokenStore.discardToken(attempt);
+      tokenStore.endAttempt(attempt);
+      return {
+        kind: 'failed',
+        code: 'rate_limited',
+        message: g('case.7', surface, { variant: 'rate_limited', retryAfterSec: e && e.retryAfterSec }),
+      };
     }
     tokenStore.discardToken(attempt);
     tokenStore.endAttempt(attempt);

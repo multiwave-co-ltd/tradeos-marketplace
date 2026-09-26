@@ -99,6 +99,18 @@ const CASE_TEXT = {
         ? '他の端末で鍵の状態が変わりました。もう一度 `--setup` を実行してください。'
         : '他の端末で鍵の状態が変わりました。もう一度 `tradeos_login` を実行してください。';
     }
+    // 🔴 2026-09-26: #7b の 429 rate_limited は独立キーではなく case.7 の
+    // variant（key_state_changed と同じパターン — 32 計数を増やさない）。
+    // 429 は「サーバー側で鍵が発行された可能性」の一文（aux.reissueUncertain）
+    // を付けない — 上限に達しただけでサーバーは何も発行していないため。
+    if (params.variant === 'rate_limited') {
+      const sec = params.retryAfterSec;
+      if (typeof sec === 'number' && Number.isFinite(sec) && sec > 0) {
+        const min = Math.ceil(sec / 60);
+        return `鍵の発行は1時間に5回までのため上限に達しました。約${min}分後にもう一度ログインしてください。`;
+      }
+      return '鍵の発行は1時間に5回までのため上限に達しました。しばらくしてからもう一度ログインしてください。';
+    }
     return surface === 'tty'
       ? 'ログインの有効期限が切れました。もう一度 `--setup` から始めてください。'
       : 'ログインの有効期限が切れました。もう一度 `tradeos_login` から始めてください。';
@@ -113,6 +125,12 @@ const CASE_TEXT = {
     }
     if (params.variant === 'rekeying') {
       return '鍵の差し替え手続き中のため、完了までお待ちください。';
+    }
+    // 🔴 2026-09-26: #7b の 409 account_disabled（G1 偽・口座無効）は独立
+    // キーではなく case.8 の variant（not_linked / rekeying と同じパターン
+    // — 32 計数を増やさない）。内部 ID や英語 code は見せない。
+    if (params.variant === 'account_disabled') {
+      return '口座の切り替えが完了している可能性があります。もう一度ログインしてください。解決しない場合は MultiWave へご連絡ください。';
     }
     return '現在この操作は利用できません。しばらくしてから再度お試しください。';
   },

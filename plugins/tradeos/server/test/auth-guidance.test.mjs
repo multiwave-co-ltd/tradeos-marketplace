@@ -176,6 +176,63 @@ test('D2: case.8 has not_linked / rekeying variants sharing the same key, all di
   assert.ok(!GUIDANCE_KEYS.includes('case.rekeying'));
 });
 
+// 2026-09-26: #7b's new 409 account_disabled code is a case.8 variant — same
+// pattern as not_linked / rekeying above, no new GUIDANCE_KEYS entry, no
+// internal ID / English code shown to the user.
+test('R4: case.8 has an account_disabled variant sharing the same key, distinct from the default/not_linked/rekeying', () => {
+  const base = guidance('case.8', 'mcp');
+  const notLinked = guidance('case.8', 'mcp', { variant: 'not_linked' });
+  const rekeying = guidance('case.8', 'mcp', { variant: 'rekeying' });
+  const accountDisabled = guidance('case.8', 'mcp', { variant: 'account_disabled' });
+  assert.notEqual(base, accountDisabled);
+  assert.notEqual(notLinked, accountDisabled);
+  assert.notEqual(rekeying, accountDisabled);
+  assert.match(accountDisabled, /もう一度ログイン/);
+  assert.match(accountDisabled, /MultiWave/);
+  assert.doesNotMatch(accountDisabled, /account_disabled/);
+  assert.ok(!GUIDANCE_KEYS.includes('case.8v'));
+  assert.ok(!GUIDANCE_KEYS.includes('case.accountDisabled'));
+  assert.equal(GUIDANCE_KEYS.length, 32, 'a variant must not grow the counted set');
+});
+
+// 2026-09-26: #7b's new 429 rate_limited code is a case.7 variant — same
+// pattern as key_state_changed above.
+test('R4: case.7 has a rate_limited variant sharing the same key, distinct from the default/key_state_changed', () => {
+  const base = guidance('case.7', 'mcp');
+  const keyStateChanged = guidance('case.7', 'mcp', { variant: 'key_state_changed' });
+  const rateLimited = guidance('case.7', 'mcp', { variant: 'rate_limited' });
+  assert.notEqual(base, rateLimited);
+  assert.notEqual(keyStateChanged, rateLimited);
+  assert.match(rateLimited, /もう一度ログイン/);
+  assert.doesNotMatch(rateLimited, /rate_limited/);
+  assert.ok(!GUIDANCE_KEYS.includes('case.7v'));
+  assert.ok(!GUIDANCE_KEYS.includes('case.rateLimited'));
+  assert.equal(GUIDANCE_KEYS.length, 32, 'a variant must not grow the counted set');
+});
+
+test('R4: case.7 rate_limited variant renders retryAfterSec (rounded UP to minutes) when present, "しばらく" when absent', () => {
+  const withSec = guidance('case.7', 'mcp', { variant: 'rate_limited', retryAfterSec: 300 });
+  assert.match(withSec, /約5分後/);
+  // ceil, not floor/round: 61s -> "2分後", not "1分後"
+  const ceilCase = guidance('case.7', 'mcp', { variant: 'rate_limited', retryAfterSec: 61 });
+  assert.match(ceilCase, /約2分後/);
+  const noSec = guidance('case.7', 'mcp', { variant: 'rate_limited' });
+  assert.match(noSec, /しばらく/);
+  assert.doesNotMatch(noSec, /分後/);
+  // malformed retryAfterSec (0, negative, NaN, non-number) must fall back to
+  // "しばらく" the same as absent — never render "約0分後" or "約NaN分後".
+  for (const bad of [0, -5, NaN, 'not-a-number', null]) {
+    const text = guidance('case.7', 'mcp', { variant: 'rate_limited', retryAfterSec: bad });
+    assert.match(text, /しばらく/, `retryAfterSec=${bad} must fall back to しばらく`);
+    assert.doesNotMatch(text, /分後/, `retryAfterSec=${bad} must not render a minute count`);
+  }
+});
+
+test('R4: case.7 rate_limited variant does NOT append aux.reissueUncertain wording (429 never means the server issued a key)', () => {
+  const text = guidance('case.7', 'mcp', { variant: 'rate_limited', retryAfterSec: 60 });
+  assert.doesNotMatch(text, /発行されている可能性/);
+});
+
 test('D2: aux.reissueUncertain is reachable but excluded from GUIDANCE_KEYS (not counted)', () => {
   assert.ok(!GUIDANCE_KEYS.includes('aux.reissueUncertain'));
   const text = guidance('aux.reissueUncertain', 'mcp');

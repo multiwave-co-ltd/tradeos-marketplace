@@ -206,14 +206,18 @@ function extractKeysArray(json) {
 class TradeosApiError extends Error {
   /**
    * @param {string} message never includes response body text (R-W23)
-   * @param {{status?: number, code?: string, kind?: string}} details
+   * @param {{status?: number, code?: string, kind?: string, retryAfterSec?: number}} details
+   *   retryAfterSec — 2026-09-26: #7b 429 `rate_limited` の `Retry-After`
+   *   ヘッダ由来（parseRetryAfterSeconds()で正規化済み）。他の全 code では
+   *   undefined。
    */
-  constructor(message, { status, code, kind } = {}) {
+  constructor(message, { status, code, kind, retryAfterSec } = {}) {
     super(message);
     this.name = 'TradeosApiError';
     if (status !== undefined) this.status = status;
     if (code !== undefined) this.code = code;
     if (kind !== undefined) this.kind = kind;
+    if (retryAfterSec !== undefined) this.retryAfterSec = retryAfterSec;
   }
 }
 
@@ -326,6 +330,30 @@ function parseServerDate(headers) {
   return d;
 }
 
+// 🔴 2026-09-26: #7b の 429 `rate_limited`（global_id 単位で1時間5回）が付ける
+// `Retry-After` ヘッダ（spec: 秒の整数）。欠落・非数・非整数・0以下は
+// undefined に落とす（呼び手 = login-flow.js の reissueFailure() は
+// undefined を「しばらく」表示にフォールバックする）。RETRY_AFTER_MAX_SEC で
+// 上限 clamp する（サーバーが異常に大きい値を返しても案内文言が壊れないよう
+// 防御的に — R-W23 と同じ「サーバー応答をそのまま信用しない」原則）。
+const RETRY_AFTER_MAX_SEC = 86_400;
+
+/**
+ * Parse the `Retry-After` response header into a positive integer number of
+ * seconds, clamped to RETRY_AFTER_MAX_SEC. Missing/non-numeric/non-integer/
+ * non-positive -> undefined (never NaN, never negative).
+ * @param {Record<string,string|string[]|undefined>} headers
+ * @returns {number|undefined}
+ */
+function parseRetryAfterSeconds(headers) {
+  const raw = headers?.['retry-after'];
+  const v = Array.isArray(raw) ? raw[0] : raw;
+  if (v === undefined || v === null) return undefined;
+  const n = Number(v);
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n <= 0) return undefined;
+  return Math.min(n, RETRY_AFTER_MAX_SEC);
+}
+
 // 🔴 X-H9 / spec §5 #2a: the server's `error.code` is response-body content —
 // it rides all the way to `structuredContent.code` in the tool response
 // (local-tools.js's toToolResult() forwards `payload` verbatim, and
@@ -334,10 +362,13 @@ function parseServerDate(headers) {
 // spec §17.3, PLUS `rekeying` (GET #7's 409 "差し替え claim 中" variant — used
 // by login-flow.js's provisionFailure() and this file's own listKeys() below;
 // omitted from the §17.3 "8 種" headline count but a real, spec-referenced
-// value, not free text) are ever allowed through verbatim. Anything else —
-// typo, proxy/WAF error page, a future undocumented code — is normalized to
-// 'unknown_error' here, at the single choke point every caller in this file
-// already goes through.
+// value, not free text), PLUS `account_disabled` / `rate_limited` (2026-09-26
+// — #7b BtApiKeyController.java の確定済み契約: 409 account_disabled は G1
+// 偽・口座無効、429 rate_limited は global_id 単位1時間5回の上限。いずれも
+// #7b 専任で GET #7 / DELETE #7c からは返らない) are ever allowed through
+// verbatim. Anything else — typo, proxy/WAF error page, a future
+// undocumented code — is normalized to 'unknown_error' here, at the single
+// choke point every caller in this file already goes through.
 export const KNOWN_API_ERROR_CODES = new Set([
   'email_not_verified',
   'link_required',
@@ -348,6 +379,12 @@ export const KNOWN_API_ERROR_CODES = new Set([
   'engine_unavailable',
   'not_linked',
   'rekeying',
+  // 🔴 2026-09-26: #7b（POST /me/bt-apikey）専用の2種。account_disabled は
+  // G1（rekeying判定）が偽で口座自体が無効なケース（409）。rate_limited は
+  // global_id 単位で1時間5回の上限（429・Retry-Afterヘッダ付き）。GET #7 /
+  // DELETE #7c からは返らない。
+  'account_disabled',
+  'rate_limited',
 ]);
 
 /**
@@ -511,12 +548,12 @@ export function createTradeosApi({
       return request('POST', url, { ...httpOpts, token, body });
     };
 
-    let { status, json } = await doRequest(label);
+    let { status, json, headers } = await doRequest(label);
 
     if (status === 400) {
       const { code: badCode } = extractErrorCode(json);
       if (badCode === 'invalid_label') {
-        ({ status, json } = await doRequest(undefined));
+        ({ status, json, headers } = await doRequest(undefined));
         const retryErr = extractErrorCode(json);
         if (status === 400 && retryErr.code === 'invalid_label') {
           throw new TradeosApiError('TradeOS API #7b が label を拒否しました。', { status, code: 'invalid_label' });
@@ -544,6 +581,31 @@ export function createTradeosApi({
     }
     if (status === 404 && code === 'not_provisioned') {
       throw new TradeosApiError('この端末はまだ TradeOS の鍵を発行していません。', { status, code });
+    }
+    // 🔴 2026-09-26（R3 レビュー①）: #7b でもチェック順序（email_verified →
+    // label → key_id 形状 → username 解決 → G1 → 回数制限 → engine）の先頭2つ
+    // （403 email_not_verified / 409 rekeying）が返り得る — provisionBt()
+    // :482 / listKeys() :515 と同じ書き方で揃える。旧実装はここが無く汎用の
+    // 失敗（末尾の catch-all）に落ちていた。
+    if (status === 403 && code === 'email_not_verified') {
+      throw new TradeosApiError('メール確認が済むまで利用できません。', { status, code });
+    }
+    if (status === 409 && code === 'rekeying') {
+      throw new TradeosApiError('鍵の差し替え手続き中です。', { status, code });
+    }
+    // 🔴 2026-09-26: G1（rekeying 判定）が偽で口座自体が無効なケース。TMP →
+    // 実口座の差し替え後の旧口座などで返る（再ログインすれば新しい口座へ
+    // 解決されるのが通常）。#7b 専用（GET #7 / DELETE #7c からは返らない）。
+    if (status === 409 && code === 'account_disabled') {
+      throw new TradeosApiError('この口座は現在無効です。', { status, code });
+    }
+    // 🔴 2026-09-26: global_id 単位で1時間5回の上限（#7b の POST のみ・GET #7
+    // / DELETE #7c には無い）。Retry-After ヘッダ（秒の整数）を
+    // parseRetryAfterSeconds() で正規化して retryAfterSec として載せる —
+    // 欠落・不正値は undefined（本文は載せない・R-W23 と同じ理由）。
+    if (status === 429 && code === 'rate_limited') {
+      const retryAfterSec = parseRetryAfterSeconds(headers);
+      throw new TradeosApiError('TradeOS API #7b が発行回数の上限に達しました。', { status, code, retryAfterSec });
     }
     throw new TradeosApiError(`TradeOS API #7b bt-apikey の再発行が失敗しました（status=${status}）。`, { status, code });
   }

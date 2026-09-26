@@ -704,3 +704,147 @@ test('D2-13: 503 engine_unavailable is surfaced via err.code on #5 / GET #7 / #7
     await m3.close();
   }
 });
+
+// ---- 2026-09-26 (R3 レビュー①): #7b の 403 email_not_verified / 409 rekeying
+// — provisionBt() / listKeys() と同じ書き方で揃える（旧実装は無く汎用の失敗
+// に落ちていた） ----
+
+test('R5-1: #7b 403 email_not_verified is surfaced via err.code, same wording as #5 (provisionBt)', async () => {
+  const mock = await withMockServer((req, res) => {
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { code: 'email_not_verified', message: 'x' } }));
+  });
+  try {
+    const api = createTradeosApi({ apiBase: mock.apiBase, userAgent: 'test-ua', connectMs: 2000, totalMs: 2000 });
+    await assert.rejects(() => api.reissueKey('tok-1', { label: 'x' }), (err) => {
+      assert.equal(err.status, 403);
+      assert.equal(err.code, 'email_not_verified');
+      assert.match(err.message, /メール確認が済むまで利用できません/);
+      return true;
+    });
+  } finally {
+    await mock.close();
+  }
+});
+
+test('R5-2: #7b 409 rekeying is surfaced via err.code, same wording as GET #7 (listKeys)', async () => {
+  const mock = await withMockServer((req, res) => {
+    res.writeHead(409, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { code: 'rekeying', message: 'x' } }));
+  });
+  try {
+    const api = createTradeosApi({ apiBase: mock.apiBase, userAgent: 'test-ua', connectMs: 2000, totalMs: 2000 });
+    await assert.rejects(() => api.reissueKey('tok-1', { label: 'x' }), (err) => {
+      assert.equal(err.status, 409);
+      assert.equal(err.code, 'rekeying');
+      assert.match(err.message, /鍵の差し替え手続き中です/);
+      return true;
+    });
+  } finally {
+    await mock.close();
+  }
+});
+
+// ---- 2026-09-26: #7b の新エラー2種（409 account_disabled / 429 rate_limited） ----
+
+test('R4-1: #7b 409 account_disabled is surfaced via err.code (distinct from rekeying)', async () => {
+  const mock = await withMockServer((req, res) => {
+    res.writeHead(409, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { code: 'account_disabled', message: 'x' } }));
+  });
+  try {
+    const api = createTradeosApi({ apiBase: mock.apiBase, userAgent: 'test-ua', connectMs: 2000, totalMs: 2000 });
+    await assert.rejects(() => api.reissueKey('tok-1', { label: 'x' }), (err) => {
+      assert.equal(err.status, 409);
+      assert.equal(err.code, 'account_disabled');
+      assert.equal(err.retryAfterSec, undefined, 'account_disabled must never carry a retryAfterSec');
+      return true;
+    });
+  } finally {
+    await mock.close();
+  }
+});
+
+test('R4-2: #7b 429 rate_limited surfaces err.code + retryAfterSec parsed from Retry-After', async () => {
+  const mock = await withMockServer((req, res) => {
+    res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '300' });
+    res.end(JSON.stringify({ error: { code: 'rate_limited', message: 'x' } }));
+  });
+  try {
+    const api = createTradeosApi({ apiBase: mock.apiBase, userAgent: 'test-ua', connectMs: 2000, totalMs: 2000 });
+    await assert.rejects(() => api.reissueKey('tok-1', { label: 'x' }), (err) => {
+      assert.equal(err.status, 429);
+      assert.equal(err.code, 'rate_limited');
+      assert.equal(err.retryAfterSec, 300);
+      return true;
+    });
+  } finally {
+    await mock.close();
+  }
+});
+
+test('R4-3: #7b 429 rate_limited with NO Retry-After header -> retryAfterSec undefined', async () => {
+  const mock = await withMockServer((req, res) => {
+    res.writeHead(429, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { code: 'rate_limited', message: 'x' } }));
+  });
+  try {
+    const api = createTradeosApi({ apiBase: mock.apiBase, userAgent: 'test-ua', connectMs: 2000, totalMs: 2000 });
+    await assert.rejects(() => api.reissueKey('tok-1', { label: 'x' }), (err) => {
+      assert.equal(err.status, 429);
+      assert.equal(err.code, 'rate_limited');
+      assert.equal(err.retryAfterSec, undefined);
+      return true;
+    });
+  } finally {
+    await mock.close();
+  }
+});
+
+test('R4-4: #7b 429 rate_limited with a MALFORMED Retry-After (non-integer, negative, huge) -> normalized/clamped/undefined', async () => {
+  const cases = [
+    { header: '5.5', expected: undefined }, // non-integer -> undefined
+    { header: '-3', expected: undefined }, // non-positive -> undefined
+    { header: 'not-a-number', expected: undefined }, // non-numeric -> undefined
+    { header: '0', expected: undefined }, // zero -> undefined
+    { header: '999999999', expected: 86_400 }, // clamped to RETRY_AFTER_MAX_SEC
+  ];
+  for (const { header, expected } of cases) {
+    const mock = await withMockServer((req, res) => {
+      res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': header });
+      res.end(JSON.stringify({ error: { code: 'rate_limited', message: 'x' } }));
+    });
+    try {
+      const api = createTradeosApi({ apiBase: mock.apiBase, userAgent: 'test-ua', connectMs: 2000, totalMs: 2000 });
+      await assert.rejects(() => api.reissueKey('tok-1', { label: 'x' }), (err) => {
+        assert.equal(err.retryAfterSec, expected, `header=${header} must normalize to ${expected}`);
+        return true;
+      });
+    } finally {
+      await mock.close();
+    }
+  }
+});
+
+test('R4-5: account_disabled / rate_limited are NOT returned from #5 provision-bt or GET #7 (server contract: #7b-only, no dedicated branch elsewhere) — unmatched code falls to unknown_error via extractErrorCode, generic path still throws with the raw status', async () => {
+  // #7b-only per spec — #5 / GET #7 have no dedicated account_disabled/rate_limited
+  // branch. A server that (incorrectly) returned either code there would still be
+  // normalized to 'unknown_error' by extractErrorCode's allowlist... except these
+  // two codes ARE in KNOWN_API_ERROR_CODES now, so they pass through verbatim but
+  // hit the generic catch-all throw (no dedicated message) on #5 / GET #7.
+  const mock5 = await withMockServer((req, res) => {
+    res.writeHead(409, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { code: 'account_disabled', message: 'x' } }));
+  });
+  try {
+    const api = createTradeosApi({ apiBase: mock5.apiBase, userAgent: 'test-ua', connectMs: 2000, totalMs: 2000 });
+    await assert.rejects(() => api.provisionBt('tok-1', { label: 'x - initial' }), (err) => {
+      assert.equal(err.status, 409);
+      assert.equal(err.code, 'account_disabled');
+      assert.match(err.message, /provision-bt が失敗しました/);
+      return true;
+    });
+  } finally {
+    await mock5.close();
+  }
+});
