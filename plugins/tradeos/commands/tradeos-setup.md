@@ -49,7 +49,7 @@ node "<server/index.js のパス>" --setup --legacy
 ```
 username / password を聞かれます（パスワードはマスク入力され、**保存されません**）。成功すると `✓ セットアップ完了` と表示されます。バックテスト用・リアルトレード用の両方の API キーをまとめて発行します（リアルトレードの口座をお持ちでない場合はその分だけスキップされます）。
 
-🔴 この操作は TradeOS ログインの鍵ファイル（`~/.tradeos/oidc-apikey`）も削除するため、実行後は次回起動から従来方式で動作します。TradeOS ログインに戻すには、既定の `--setup`（または `tradeos_login`）をもう一度実行してください。
+🔴 この操作は TradeOS ログインの鍵ファイル（`~/.tradeos/oidc-apikey` と、0.4.0 からはリアルトレード用の `~/.tradeos/oidc-rt-apikey`）も削除するため、実行後は次回起動から従来方式で動作します。TradeOS ログインに戻すには、既定の `--setup`（または `tradeos_login`）をもう一度実行してください。
 
 ## 方法 B（macOS 向け・利便性優先）: プラグイン設定に保存
 `/plugin` の設定画面で iTRADE username / password の両方を入力します。両方入力されていると自動的に従来方式で起動します（**空欄のままなら TradeOS ログインになります**）。macOS では **Keychain** に安全に保存され、キー失効時の自動再発行も効きます。

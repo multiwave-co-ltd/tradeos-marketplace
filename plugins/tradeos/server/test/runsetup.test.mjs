@@ -716,3 +716,15 @@ test('--setup --legacy contract: bumpEpochFile failure must NOT be followed by c
     try { chmodSync(dir, 0o700); } catch { /* best-effort */ }
   }
 });
+
+test('0.4.0 review W1: `--setup --legacy` also deletes the OIDC RT key file, after the epoch bump (keymeta kept)', () => {
+  const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  const start = src.indexOf('async function runSetupLegacyFlag');
+  assert.ok(start >= 0, 'runSetupLegacyFlag must exist');
+  const body = src.slice(start, src.indexOf('\n}\n', start));
+  const bumpAt = body.indexOf('bumpEpochFile(');
+  const rtClearAt = body.indexOf('clearOidcCache({ cacheFile: OIDC_RT_CACHE_FILE })');
+  assert.ok(bumpAt >= 0, 'epoch bump must be in runSetupLegacyFlag');
+  assert.ok(rtClearAt > bumpAt, 'RT key file must be cleared after the epoch bump');
+  assert.equal(body.includes('OIDC_RT_KEYMETA_FILE'), false, 'RT keymeta must be kept (N2)');
+});

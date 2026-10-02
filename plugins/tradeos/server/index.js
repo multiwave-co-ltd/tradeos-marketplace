@@ -1479,6 +1479,15 @@ async function runSetupLegacyFlag() {
     process.exit(1);
   }
 
+  // 0.4.0 (spec v0.63 / review W1): `--setup` now also writes the OIDC RT key,
+  // which can move real money. Switching back to legacy must not leave it on
+  // disk. Same rule as logout (N2): delete the key file, keep the RT keymeta.
+  const rtCleared = clearOidcCache({ cacheFile: OIDC_RT_CACHE_FILE });
+  if (rtCleared && rtCleared.ok === false && rtCleared.blanked === false) {
+    process.stdout.write(`${g('block.setupLegacyDone', 'tty', { variant: 'clear_failed' })}\n`);
+    process.exit(1);
+  }
+
   process.stdout.write(`${g('block.setupLegacyDone', 'tty', { variant: 'success' })}\n`);
   process.exit(0);
 }
