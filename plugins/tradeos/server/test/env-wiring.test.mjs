@@ -214,13 +214,110 @@ test('D-1 fail-closed: exactly one credential is a configuration error, not a gu
   assert.equal(onlyPass.code, 1);
 });
 
-test('D-9 / W-A10: OIDC mode does not read or announce the legacy RT key', async () => {
+// 🔴 0.7.0（新 D-9 / W1）: OIDC でも RT を使うが、読むのは OIDC 専用の
+// `oidc-rt-apikey` だけ。legacy の `rt-apikey` があっても「RT 鍵は未取得」。
+test('D-9 / W-A10: OIDC mode does not read the legacy RT key (0.7.0: RT is announced, key not obtained)', async () => {
   const home = makeHome({ legacyKey: 'bd-legacy', oidcKey: 'oidc-key' });
   writeFileSync(path.join(home, '.tradeos', 'rt-apikey'), 'rt-legacy', { mode: 0o600 });
   const { code, err } = await runWith({ home });
   assert.equal(code, 0, err);
-  assert.match(err, /RT disabled/);
+  assert.match(err, /RT https:\/\/rt\.tradeos\.tokyo\/mcp\/jp \(TradeOS ログイン: RT 鍵は未取得\)/);
   assert.doesNotMatch(err, /rt01\.atrasweb\.com/);
+});
+
+test('W1: OIDC mode with an oidc-rt-apikey on disk announces RT as usable', async () => {
+  const home = makeHome({ oidcKey: 'oidc-key' });
+  writeFileSync(path.join(home, '.tradeos', 'oidc-rt-apikey'), 'oidc-rt-key', { mode: 0o600 });
+  const { code, err } = await runWith({ home });
+  assert.equal(code, 0, err);
+  assert.match(err, /RT https:\/\/rt\.tradeos\.tokyo\/mcp\/jp\n/);
+  assert.doesNotMatch(err, /未取得/);
+});
+
+// --- D-15: default MCP endpoints (0.7.0) -------------------------------------
+
+test('D-15: OIDC mode defaults to the new MCP endpoints (BD and RT)', async () => {
+  const home = makeHome();
+  const { code, err } = await runWith({ home });
+  assert.equal(code, 0, err);
+  assert.match(err, /mode=oidc/);
+  assert.match(err, /BD https:\/\/bd\.tradeos\.tokyo\/mcp\/jp\n/);
+  assert.match(err, /RT https:\/\/rt\.tradeos\.tokyo\/mcp\/jp/);
+  assert.doesNotMatch(err, /atrasweb\.com/);
+});
+
+test('D-15: legacy mode keeps the old endpoints (no override)', async () => {
+  const home = makeHome({ legacyKey: 'cached-legacy-key' });
+  writeFileSync(path.join(home, '.tradeos', 'rt-apikey'), 'cached-legacy-rt', { mode: 0o600 });
+  const { code, err } = await runWith({ argv: ['u', 'p'], home });
+  assert.equal(code, 0, err);
+  assert.match(err, /mode=legacy/);
+  assert.match(err, /BD https:\/\/bd01\.atrasweb\.com\/atras\.product\.atrasbtmcp\/mcp\n/);
+  assert.match(err, /RT https:\/\/rt01\.atrasweb\.com\/atras\.product\.atrasrtmcp\/mcp\n/);
+  assert.doesNotMatch(err, /tradeos\.tokyo\/mcp/);
+});
+
+test('D-15: legacy mode ignores TRADEOS_RT_MCP_URL and says so (the legacy RT key never goes elsewhere)', async () => {
+  const home = makeHome({ legacyKey: 'cached-legacy-key' });
+  const { code, err } = await runWith({
+    env: { TRADEOS_RT_MCP_URL: 'http://127.0.0.1:9/mcp' },
+    argv: ['u', 'p'],
+    home,
+  });
+  assert.equal(code, 0, err);
+  assert.match(err, /TRADEOS_RT_MCP_URL は従来方式（ユーザー名\/パスワード）では無視されます/);
+  assert.match(err, /RT https:\/\/rt01\.atrasweb\.com/);
+  assert.doesNotMatch(err, /TRADEOS_RT_MCP_URL override/);
+});
+
+for (const [label, value] of [
+  ['non-loopback host', 'http://evil.example/mcp'],
+  ['the production RT host', 'https://rt.tradeos.tokyo/mcp/jp'],
+  ['loopback as a prefix of another host', 'http://127.0.0.1.evil.example/mcp'],
+  ['loopback in the userinfo position', 'http://127.0.0.1@evil.example/mcp'],
+  ['not a URL at all', 'not-a-url'],
+  ['a non-http scheme', 'file:///etc/passwd'],
+]) {
+  test(`D-15: TRADEOS_RT_MCP_URL ${label} is refused at startup (same check as BD)`, async () => {
+    const home = makeHome();
+    const { code, err } = await runWith({ env: { TRADEOS_RT_MCP_URL: value }, home });
+    assert.equal(code, 1, `expected exit(1) for ${value}`);
+    assert.match(err, /設定エラー: TRADEOS_RT_MCP_URL が不正です/);
+  });
+}
+
+test('D-15 / A-90: an accepted loopback TRADEOS_RT_MCP_URL is what the RT leg actually calls', async () => {
+  const received = [];
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      const msg = JSON.parse(body);
+      received.push({ auth: req.headers.authorization, method: msg.method });
+      if (msg.id === undefined) { res.writeHead(202); res.end(); return; }
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'rt-sess' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'local-fake-rt', version: '1' } } }));
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const home = makeHome();
+    writeFileSync(path.join(home, '.tradeos', 'oidc-rt-apikey'), 'fake-rt-key', { mode: 0o600 });
+    const notif = JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    const { err } = await runWith({
+      env: { TRADEOS_RT_MCP_URL: `http://localhost:${server.address().port}/mcp` },
+      home,
+      stdin: `${INITIALIZE}\n${notif}`,
+      keepOpen: true,
+      until: () => received.some((r) => r.method === 'notifications/initialized'),
+    });
+    assert.match(err, /TRADEOS_RT_MCP_URL override/);
+    assert.ok(received.length >= 1, 'the loopback RT server received the replayed handshake');
+    assert.equal(received[0].method, 'initialize');
+    assert.equal(received[0].auth, 'Bearer fake-rt-key', 'the OIDC RT key from oidc-rt-apikey is what is sent');
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
 });
 
 // --- TRADEOS_BD_MCP_URL (D-10) — shared logic, plugin re-verification -------
@@ -228,6 +325,7 @@ test('D-9 / W-A10: OIDC mode does not read or announce the legacy RT key', async
 for (const [label, value] of [
   ['non-loopback host', 'http://evil.example/mcp'],
   ['the production BD host', 'https://bd01.atrasweb.com/atras.product.atrasbtmcp/mcp'],
+  ['the new production BD host (D-15)', 'https://bd.tradeos.tokyo/mcp/jp'],
   ['loopback as a prefix of another host', 'http://127.0.0.1.evil.example/mcp'],
   ['loopback in the userinfo position', 'http://127.0.0.1@evil.example/mcp'],
 ]) {
@@ -324,9 +422,10 @@ test('D-2: TRADEOS_OIDC_FLOW=browser is still honoured if explicitly set', async
   assert.match(err, /flow=browser/);
 });
 
-test('reports version=0.3.0 (PLUGIN_VERSION) in the startup banner, not the .mcpb VERSION', async () => {
+test('reports version=0.4.0 (PLUGIN_VERSION) in the startup banner, not the .mcpb VERSION', async () => {
   const home = makeHome();
   const { code, err } = await runWith({ home });
   assert.equal(code, 0, err);
-  assert.match(err, /tradeos-mcp-client\/0\.3\.0/);
+  assert.match(err, /tradeos-mcp-client\/0\.4\.0/);
+  assert.doesNotMatch(err, /tradeos-mcp-client\/0\.7\.0/);
 });

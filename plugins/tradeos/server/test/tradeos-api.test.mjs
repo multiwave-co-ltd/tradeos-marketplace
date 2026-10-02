@@ -848,3 +848,128 @@ test('R4-5: account_disabled / rate_limited are NOT returned from #5 provision-b
     await mock5.close();
   }
 });
+
+// ---- 0.7.0: /me/rt-apikey (spec §1.5 — confirmed 2026-10-02) -----------------
+
+function rtApi(apiBase) {
+  return createTradeosApi({ apiBase, userAgent: 'test-ua', connectMs: 2000, totalMs: 4000 });
+}
+
+test('RT GET /me/rt-apikey: 200 -> metadata only (unknown fields dropped), Bearer sent', async () => {
+  let seen = null;
+  const m = await withMockServer((req, res) => {
+    seen = { method: req.method, url: req.url, auth: req.headers.authorization };
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify([{ key_id: 'a'.repeat(32), label: 'pc', created_at: 'x', last_used_at: null, api_key: 'LEAK' }]));
+  });
+  try {
+    const list = await rtApi(m.apiBase).listRtKeys('tok');
+    assert.deepEqual(seen, { method: 'GET', url: '/api/v1/me/rt-apikey', auth: 'Bearer tok' });
+    assert.deepEqual(list, [{ key_id: 'a'.repeat(32), label: 'pc', created_at: 'x', last_used_at: null }]);
+  } finally {
+    await m.close();
+  }
+});
+
+for (const [label, status, code, expectCode] of [
+  ['404 not_linked', 404, 'not_linked', 'not_linked'],
+  ['404 without a code defaults to not_linked', 404, undefined, 'not_linked'],
+  ['503 backend_not_linkable', 503, 'backend_not_linkable', 'backend_not_linkable'],
+  ['403 entitlement_inactive', 403, 'entitlement_inactive', 'entitlement_inactive'],
+  ['409 rekeying', 409, 'rekeying', 'rekeying'],
+  ['an unknown code is normalized', 500, 'something_new', 'unknown_error'],
+]) {
+  test(`RT GET ${label}`, async () => {
+    const m = await withMockServer((req, res) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(code ? { error: { code, message: 'SERVER-TEXT' } } : {}));
+    });
+    try {
+      await assert.rejects(rtApi(m.apiBase).listRtKeys('tok'), (e) => {
+        assert.equal(e.status, status);
+        assert.equal(e.code, expectCode);
+        assert.doesNotMatch(e.message, /SERVER-TEXT/);
+        return true;
+      });
+    } finally {
+      await m.close();
+    }
+  });
+}
+
+test('RT POST /me/rt-apikey: label required, key_id optional, 201 returns the raw key once', async () => {
+  const bodies = [];
+  const m = await withMockServer((req, res, body) => {
+    bodies.push({ method: req.method, url: req.url, body });
+    res.writeHead(201, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ api_key: 'raw-rt', key_id: 'b'.repeat(32) }));
+  });
+  try {
+    const api = rtApi(m.apiBase);
+    await assert.rejects(api.reissueRtKey('tok', { label: '' }), /label is required/);
+    const r = await api.reissueRtKey('tok', { label: 'pc' });
+    assert.deepEqual(r, { status: 201, api_key: 'raw-rt', key_id: 'b'.repeat(32) });
+    await api.reissueRtKey('tok', { key_id: ' ' + 'c'.repeat(32) + ' ', label: 'pc' });
+    assert.deepEqual(bodies[0], { method: 'POST', url: '/api/v1/me/rt-apikey', body: { label: 'pc' } });
+    assert.deepEqual(bodies[1].body, { key_id: 'c'.repeat(32), label: 'pc' });
+  } finally {
+    await m.close();
+  }
+});
+
+for (const [label, status, code, headers, check] of [
+  ['400 key_id_required', 400, 'key_id_required', {}, (e) => e.code === 'key_id_required'],
+  ['404 key_not_found', 404, 'key_not_found', {}, (e) => e.code === 'key_not_found'],
+  ['403 entitlement_inactive', 403, 'entitlement_inactive', {}, (e) => e.code === 'entitlement_inactive'],
+  ['409 account_disabled', 409, 'account_disabled', {}, (e) => e.code === 'account_disabled'],
+  ['429 rate_limited with Retry-After', 429, 'rate_limited', { 'Retry-After': '90' }, (e) => e.code === 'rate_limited' && e.retryAfterSec === 90],
+  ['503 backend_not_linkable', 503, 'backend_not_linkable', {}, (e) => e.code === 'backend_not_linkable'],
+]) {
+  test(`RT POST ${label}`, async () => {
+    const m = await withMockServer((req, res) => {
+      res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
+      res.end(JSON.stringify({ error: { code, message: 'SERVER-TEXT' } }));
+    });
+    try {
+      await assert.rejects(rtApi(m.apiBase).reissueRtKey('tok', { label: 'pc' }), (e) => {
+        assert.equal(e.status, status);
+        assert.ok(check(e), `unexpected ${e.code}/${e.retryAfterSec}`);
+        assert.doesNotMatch(e.message, /SERVER-TEXT/);
+        return true;
+      });
+    } finally {
+      await m.close();
+    }
+  });
+}
+
+test('RT DELETE /me/rt-apikey/{key_id}: 204 ok, 404 key_not_found, malformed key_id never reaches the path', async () => {
+  const urls = [];
+  const m = await withMockServer((req, res) => {
+    urls.push(`${req.method} ${req.url}`);
+    if (req.url.endsWith('e'.repeat(32))) { res.writeHead(204); res.end(); return; }
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { code: 'key_not_found' } }));
+  });
+  try {
+    const api = rtApi(m.apiBase);
+    assert.deepEqual(await api.revokeRtKey('tok', 'e'.repeat(32)), { status: 204 });
+    await assert.rejects(api.revokeRtKey('tok', 'f'.repeat(32)), (e) => e.status === 404 && e.code === 'key_not_found');
+    await assert.rejects(api.revokeRtKey('tok', '../../admin'), (e) => e.code === 'MALFORMED');
+    assert.deepEqual(urls, [`DELETE /api/v1/me/rt-apikey/${'e'.repeat(32)}`, `DELETE /api/v1/me/rt-apikey/${'f'.repeat(32)}`]);
+  } finally {
+    await m.close();
+  }
+});
+
+test('W6: entitlement_inactive and backend_not_linkable are known codes (not normalized to unknown_error) on the BT endpoint too', async () => {
+  const m = await withMockServer((req, res) => {
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { code: 'entitlement_inactive' } }));
+  });
+  try {
+    await assert.rejects(rtApi(m.apiBase).reissueKey('tok', { label: 'pc' }), (e) => e.code === 'entitlement_inactive');
+  } finally {
+    await m.close();
+  }
+});

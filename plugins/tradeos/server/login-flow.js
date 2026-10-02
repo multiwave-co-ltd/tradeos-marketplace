@@ -29,6 +29,14 @@ function sha256Hex(input) {
   return crypto.createHash('sha256').update(String(input ?? '')).digest('hex');
 }
 
+// 🔴 0.7.0（実装後レビュー H1）: keymeta が「いま鍵ファイルにある鍵」を指して
+// いるかを確かめるための指紋。鍵ファイルと keymeta は別々に書かれるので、
+// 片方だけの書込失敗（keymeta 書込は非致命 / ④' のキャッシュ書込失敗）で
+// ずれうる。指紋は keymeta にだけ置き、stdout・ログ・auth_status には出さない。
+function keyFingerprint(key) {
+  return sha256Hex(String(key ?? '').trim());
+}
+
 function atomicWriteJSON(filePath, obj) {
   const dir = path.dirname(filePath);
   const tmp = path.join(dir, `.${path.basename(filePath)}.tmp-${crypto.randomBytes(6).toString('hex')}`);
@@ -81,6 +89,15 @@ export function createLoginFlow(deps) {
     // surface:'mcp' 専用）。tty で polling に入る前に人へ code/URL を届ける
     // 唯一の口がこのコールバック。省略時 no-op（`.mcpb` は未注入のまま）。
     onDevicePrompt, // ({userCode, verificationUri, verificationUriComplete, expiresIn}) => void
+    // 🔴 0.7.0（新 D-9 / §5 #12 W5）: OIDC の RT 鍵。BT の鍵を保存した後、
+    // 同じ試行の寿命の中（endAttempt の前）で `/me/rt-apikey` から取る。
+    // 省略時（plugin の `--setup` など）は RT 段を丸ごと飛ばす（0.6.0 と同じ）。
+    rtKeyProvider,
+    rtKeymetaFile: rtKeymetaFileOpt,
+    rtBreadcrumbFile: rtBreadcrumbFileOpt,
+    // RT 段の結果を index.js の rtOidcFailure へ渡す口（{status:'ok'} |
+    // {status:'failed', code, retryAfterSec?}）。rtGate.noteFailure は通さない。
+    onRtOutcome,
   } = deps;
 
   if (!dir) throw new Error('createLoginFlow: dir is required');
@@ -90,6 +107,35 @@ export function createLoginFlow(deps) {
   const breadcrumbFile = breadcrumbFileOpt || path.join(dir, 'oidc-pending.json');
   const keymetaFile = keymetaFileOpt || path.join(dir, 'oidc-keymeta.json');
   const hostnameValue = hostnameOpt || os.hostname();
+  const rtKeymetaFile = rtKeymetaFileOpt || path.join(dir, 'oidc-rt-keymeta.json');
+  const rtBreadcrumbFile = rtBreadcrumbFileOpt || path.join(dir, 'oidc-rt-pending.json');
+
+  // 🔴 W5: D-8 の (A)〜(C-2) を BT と RT で共用するため、分岐が読む材料
+  // （keymeta を読む provider・breadcrumb のパス・一覧/発行の口）を「脚」
+  // として束ねる。BT の脚は 0.6.0 と同じ材料。
+  const btLeg = {
+    purpose: 'bt',
+    keyProvider,
+    keymetaFile,
+    breadcrumbFile,
+  };
+  const rtLeg = (mode === 'oidc'
+    && rtKeyProvider
+    && tradeosApi
+    && typeof tradeosApi.listRtKeys === 'function'
+    && typeof tradeosApi.reissueRtKey === 'function')
+    ? {
+      purpose: 'rt',
+      keyProvider: rtKeyProvider,
+      keymetaFile: rtKeymetaFile,
+      // ⚠️ RT には #5 相当が無い（§1.5）ので、この breadcrumb を書く経路は
+      // 0.7.0 には無い。読む・消す処理だけは BT と同じに持つ（W5「中断の回収
+      // も BT と同じ」）— 書かれない限り (C-0) は不発で (C-1)/(C-2) に落ちる。
+      breadcrumbFile: rtBreadcrumbFile,
+      list: (tok) => tradeosApi.listRtKeys(tok),
+      reissue: (tok, body) => tradeosApi.reissueRtKey(tok, body),
+    }
+    : null;
 
   // ---- run-local state（プロセス内・login-flow が所有）----
   let gateOffered = false; // R-H86: offered 無しの confirm:true を弾く
@@ -122,13 +168,13 @@ export function createLoginFlow(deps) {
       // 非致命（§3.1）
     }
   }
-  function deleteBreadcrumb() {
-    try { fs.unlinkSync(breadcrumbFile); } catch { /* ENOENT ok */ }
+  function deleteBreadcrumb(file = breadcrumbFile) {
+    try { fs.unlinkSync(file); } catch { /* ENOENT ok */ }
   }
   // 「有効」= ファイルが無い/parse不能/24h失効のいずれでもない。
   // date_* 欠落は失効しない（W-A106 / R-W154）。
-  function breadcrumbState() {
-    const b = readJSONSafe(breadcrumbFile);
+  function breadcrumbState(file = breadcrumbFile) {
+    const b = readJSONSafe(file);
     if (!b || typeof b !== 'object' || !b.sub_hash || !b.key_id) return { present: false, data: null };
     if (b.date_hi != null) {
       const originAt = b.date_hi - 60_000; // = 実質 serverDate
@@ -140,9 +186,9 @@ export function createLoginFlow(deps) {
   // ---------------------------------------------------------------
   // keymeta（login-flow が直接書く。読むのは keyProvider.readKeymeta()）
   // ---------------------------------------------------------------
-  function writeKeymeta(obj) {
+  function writeKeymeta(obj, file = keymetaFile) {
     try {
-      atomicWriteJSON(keymetaFile, obj);
+      atomicWriteJSON(file, obj);
       return true;
     } catch {
       return false;
@@ -264,7 +310,7 @@ export function createLoginFlow(deps) {
   // ---------------------------------------------------------------
   // D-8 の 6 分岐（§4.2）
   // ---------------------------------------------------------------
-  function decide(L, K0, attempt) {
+  function decide(L, K0, attempt, leg = btLeg) {
     const list = Array.isArray(L) ? L : [];
     if (list.length === 0) {
       return { kind: 'A', route: 'issue', key_id: null, needsRecheck: false };
@@ -274,12 +320,12 @@ export function createLoginFlow(deps) {
       if (hit) return { kind: "A'", route: 'reclaim', key_id: K0, needsRecheck: true };
     }
     let km = null;
-    try { km = keyProvider.readKeymeta(); } catch { km = null; }
+    try { km = leg.keyProvider.readKeymeta(); } catch { km = null; }
     if (km && km.key_id != null) {
       const hit = list.find((k) => k.key_id === km.key_id);
       if (hit) return { kind: 'B', route: 'rotate', key_id: km.key_id, needsRecheck: true };
     }
-    const bc = breadcrumbState();
+    const bc = breadcrumbState(leg.breadcrumbFile);
     if (bc.present && bc.data.date_lo != null && bc.data.date_hi != null) {
       const subHash = sha256Hex(attempt && attempt.sub);
       if (bc.data.sub_hash === subHash) {
@@ -555,6 +601,255 @@ export function createLoginFlow(deps) {
   }
 
   // ---------------------------------------------------------------
+  // 0.7.0 — RT 段（新 D-9 ①〜④ / §1.5 / §5 #12 W5）
+  //
+  // 🔴 RT の失敗・中断・拒否は RT だけの失敗にする: ここから返るのは
+  // 「RT の結果」だけで、呼び手（BT の done 経路）はそれを done の一文に
+  // 添えるだけ。BT の鍵・keymeta・auth failure の記録には一切触れない
+  // （tokenStore.noteAuthFailure / noteDiscard は BT の表示に出るので呼ばない）。
+  // 🔴 呼び手はロック保持中・endAttempt の前に呼ぶ（D-9 ②）。
+  // ---------------------------------------------------------------
+  const RT_PASSTHROUGH_CODES = new Set([
+    'not_linked',
+    'backend_not_linkable',
+    'entitlement_inactive',
+    'email_not_verified',
+    'rekeying',
+    'account_disabled',
+    'rate_limited',
+  ]);
+
+  function rtFailureCode(e, phase) {
+    const code = e && e.code;
+    const status = e && e.status;
+    if (code === 'EXPIRED') return 'expired';
+    if (code === 'DISCARDED' || code === 'ENDED') return 'discarded';
+    if ((status === 400 && code === 'key_id_required') || (status === 404 && code === 'key_not_found')) {
+      return 'key_state_changed';
+    }
+    if (RT_PASSTHROUGH_CODES.has(code)) return code;
+    if (status === 401) return 'expired';
+    if (phase === 'reissue' && ((e && e.kind === 'TRANSPORT') || (typeof status === 'number' && status >= 500))) {
+      return 'reissue_uncertain';
+    }
+    return 'server_error';
+  }
+
+  function noteRt(outcome) {
+    if (typeof onRtOutcome !== 'function') return;
+    try { onRtOutcome(outcome); } catch { /* best-effort: RT bookkeeping never fails a login */ }
+  }
+
+  function rtFail(code, e) {
+    const o = { status: 'failed', code };
+    if (code === 'rate_limited' && e && typeof e.retryAfterSec === 'number') o.retryAfterSec = e.retryAfterSec;
+    noteRt(o);
+    return o;
+  }
+
+  function awaitReplaceMessageFor(attempt, keys, surface, deadline) {
+    const body = buildAwaitReplaceMessage(keys, surface, deadline);
+    return attempt && attempt.replacePurpose === 'rt'
+      ? `${g('aux.rt', surface, { code: 'await_replace' })}\n\n${body}`
+      : body;
+  }
+
+  function rtAwaitReplace(attempt, keys, surface) {
+    tokenStore.snapshotKeys(attempt, keys);
+    attempt.replacePurpose = 'rt';
+    noteRt({ status: 'failed', code: 'await_replace' });
+    const deadline = tokenStore.remaining(attempt);
+    return { status: 'await_replace', code: 'await_replace', keys, deadline, message: awaitReplaceMessageFor(attempt, keys, surface, deadline) };
+  }
+
+  function writeRtDiscardKeymeta(attempt, keyId, route) {
+    const ok = writeKeymeta({
+      key_id: keyId,
+      issued_at: now(),
+      route,
+      email: attempt.email,
+      discarded_at: new Date(now()).toISOString(),
+      discard_reason: 'logout',
+    }, rtKeymetaFile);
+    if (ok) deleteBreadcrumb(rtBreadcrumbFile);
+  }
+
+  // POST /me/rt-apikey → 保存（D-9 ③: 保存の直前と書込の直後に matchesBaseline）
+  async function rtReissueAndSave(attempt, decision) {
+    if (!tokenStore.matchesBaseline(attempt)) return rtFail('discarded');
+    let r;
+    try {
+      // 🔴 D-9 ②: 'rt' 用途の 1 回きりの take。deadline が尽きていれば EXPIRED
+      // で RT だけ失敗（take が残り時間を検査する）。
+      const tok = tokenStore.take(attempt, 'rt');
+      r = await rtLeg.reissue(tok, { key_id: decision.key_id ?? undefined, label: label7b() });
+    } catch (e) {
+      return rtFail(rtFailureCode(e, 'reissue'), e);
+    }
+
+    // 保存の直前
+    if (!tokenStore.matchesBaseline(attempt)) {
+      writeRtDiscardKeymeta(attempt, r.key_id, decision.route);
+      return rtFail('discarded');
+    }
+
+    rtLeg.keyProvider.applyKey(r.api_key);
+    try {
+      rtLeg.keyProvider.writeCached(r.api_key);
+    } catch {
+      rtLeg.keyProvider.resetKey();
+      const ok = writeKeymeta({ key_id: r.key_id, issued_at: now(), route: decision.route, email: attempt.email }, rtKeymetaFile);
+      if (ok) deleteBreadcrumb(rtBreadcrumbFile);
+      return rtFail('cache_write_failed');
+    }
+
+    // 書込の直後
+    if (!tokenStore.matchesBaseline(attempt)) {
+      let c = null;
+      try { c = rtLeg.keyProvider.clear({ expect: r.api_key }); } catch { c = { ok: false, blanked: false }; }
+      rtLeg.keyProvider.resetKey();
+      writeRtDiscardKeymeta(attempt, r.key_id, decision.route);
+      return rtFail(c && c.ok === false && c.blanked === false ? 'clear_failed' : 'discarded');
+    }
+
+    // 🔴 H1: 鍵ファイルの書込が成功した後だけ key_fp を残す（④' の失敗経路には残さない）
+    const ok = writeKeymeta({ key_id: r.key_id, issued_at: now(), route: decision.route, email: attempt.email, key_fp: keyFingerprint(r.api_key) }, rtKeymetaFile);
+    if (ok) deleteBreadcrumb(rtBreadcrumbFile);
+    noteRt({ status: 'ok' });
+    return { status: 'ok', keyId: r.key_id, route: decision.route, replacedKeyId: decision.key_id ?? null };
+  }
+
+  async function runRtStageLocked(attempt, surface) {
+    if (!tokenStore.matchesBaseline(attempt)) return rtFail('discarded');
+    let L;
+    try {
+      L = await rtLeg.list(tokenStore.peek(attempt));
+    } catch (e) {
+      return rtFail(rtFailureCode(e, 'list'), e);
+    }
+    let decision = decide(L, null, attempt, rtLeg);
+    if (decision.kind === 'C-2') return rtAwaitReplace(attempt, L, surface);
+    if (decision.needsRecheck) {
+      let L2;
+      try {
+        L2 = await rtLeg.list(tokenStore.peek(attempt));
+      } catch (e) {
+        return rtFail(rtFailureCode(e, 'list'), e);
+      }
+      if (!L2.find((k) => k.key_id === decision.key_id)) {
+        decision = decide(L2, null, attempt, rtLeg);
+        if (decision.kind === 'C-2') return rtAwaitReplace(attempt, L2, surface);
+      }
+    }
+    return rtReissueAndSave(attempt, decision);
+  }
+
+  function keepBtDecision(L, attempt) {
+    if (!rtLeg) return null;
+    let rtCached = null;
+    try { rtCached = rtLeg.keyProvider.readCached(); } catch { rtCached = null; }
+    if (rtCached) return null;
+    let cachedKey = null;
+    try { cachedKey = keyProvider.readCached(); } catch { cachedKey = null; }
+    if (!cachedKey) return null;
+    let km = null;
+    try { km = keyProvider.readKeymeta(); } catch { km = null; }
+    if (!km || km.key_id == null || km.discarded_at || km.clear_failed_at) return null;
+    if (!km.email || !attempt || km.email !== attempt.email) return null;
+    // 🔴 H1: keymeta が鍵ファイルの鍵を指していること。指紋が無い（0.6.0 の
+    // keymeta）か一致しないときは保たず、D-8 の通常経路（(B) の rotate 等）へ落とす。
+    if (typeof km.key_fp !== 'string' || !km.key_fp || keyFingerprint(cachedKey) !== km.key_fp) return null;
+    const list = Array.isArray(L) ? L : [];
+    if (!list.some((k) => k.key_id === km.key_id)) return null;
+    return { cachedKey, keyId: km.key_id };
+  }
+
+  // never throws; null when the RT stage is not wired (plugin / legacy)
+  async function runRtStage(attempt, surface) {
+    if (!rtLeg) return null;
+    try {
+      return await runRtStageLocked(attempt, surface);
+    } catch {
+      return rtFail('server_error');
+    }
+  }
+
+  // RT の結果を done に添える一文（失敗でも BT の done は done のまま）
+  function rtSuffix(rt, surface) {
+    if (!rt) return '';
+    if (rt.status === 'await_replace') return `\n${rt.message}`;
+    return `\n${g('aux.rtLoginResult', surface, rt)}`;
+  }
+
+  function rtSummary(rt) {
+    if (!rt) return undefined;
+    const out = { status: rt.status };
+    if (rt.code) out.code = rt.code;
+    if (rt.keyId) out.keyId = rt.keyId;
+    if (rt.status === 'await_replace') {
+      out.keys = rt.keys;
+      out.deadline = rt.deadline;
+    }
+    return out;
+  }
+
+  // BT の done の直前の後始末。RT が AWAIT_REPLACE に入ったときだけ試行を
+  // 生かしたまま返す（次の tradeos_login の replace_key_id で RT を完了する）。
+  function finishBtDone(attempt, rt) {
+    if (!rt || rt.status !== 'await_replace') {
+      tokenStore.discardToken(attempt);
+      tokenStore.endAttempt(attempt);
+    }
+    tokenStore.clearAuthFailure(); // 🔴 W1: done を組み立てるときだけクリアする（W158）
+  }
+
+  // AWAIT_REPLACE（RT）の再入: 人が選んだ RT の鍵を rotate する。
+  // 失敗は RT だけ（BT の鍵・状態には触れない）。
+  async function completeRtReplaceLocked(attempt, replaceKeyId, surface) {
+    const lockNonce = acquireLock();
+    if (lockNonce == null) {
+      return { kind: 'busy', message: g('entry.busy', surface) };
+    }
+    const endRt = (o) => {
+      tokenStore.discardToken(attempt);
+      tokenStore.endAttempt(attempt);
+      return { kind: 'failed', purpose: 'rt', code: o.code, message: g('aux.rtLoginResult', surface, o) };
+    };
+    try {
+      let L;
+      try {
+        L = await rtLeg.list(tokenStore.peek(attempt));
+      } catch (e) {
+        return endRt(rtFail(rtFailureCode(e, 'list'), e));
+      }
+      let decision;
+      if (L.find((k) => k.key_id === replaceKeyId)) {
+        decision = { key_id: replaceKeyId, route: 'rotate' };
+      } else {
+        decision = decide(L, null, attempt, rtLeg);
+        if (decision.kind === 'C-2') {
+          const a = rtAwaitReplace(attempt, L, surface);
+          return { kind: 'await_replace', purpose: 'rt', keys: a.keys, deadline: a.deadline, message: a.message };
+        }
+      }
+      const res = await rtReissueAndSave(attempt, decision);
+      if (res.status !== 'ok') return endRt(res);
+      tokenStore.discardToken(attempt);
+      tokenStore.endAttempt(attempt);
+      return {
+        kind: 'done',
+        purpose: 'rt',
+        keyId: res.keyId,
+        route: res.route,
+        message: g('aux.rtLoginResult', surface, res),
+        rt: rtSummary(res),
+      };
+    } finally {
+      releaseLock(lockNonce);
+    }
+  }
+
+  // ---------------------------------------------------------------
   // D-8 本体（§4.1）— begin() 済みの attempt を受け取り 6 checkpoint を通す
   // ---------------------------------------------------------------
   async function runProvisioningLocked(attempt, surface) {
@@ -633,6 +928,29 @@ export function createLoginFlow(deps) {
         L = await tradeosApi.listKeys(tokenStore.peek(attempt));
       } catch (e) {
         return provisionFailure(e, attempt, surface);
+      }
+
+      // 🔴 0.7.0（2026-10-03 決定・RT の鍵だけを取り直すログイン）: この端末の
+      // BT の鍵がキャッシュにあり、その keymeta の key_id が有効一覧にあり、
+      // 同じアカウント（email 一致）で、RT の鍵だけが無い — このときは BT の
+      // #7b を撃たず（BT の鍵は変えない）、RT 段だけを回す。
+      // ⚠️ D-8 の (A)〜(C-2) にはこの「保つ」分岐が無い（(B) は rotate する）
+      // ため、ここで明示的に分ける。
+      const keep = keepBtDecision(L, attempt);
+      if (keep) {
+        // 4 点目と同じ照合（BT は何も書かないが、RT 段の前提として）
+        if (!tokenStore.matchesBaseline(attempt)) return abortDiscarded(attempt, surface);
+        keyProvider.applyKey(keep.cachedKey);
+        const rt = await runRtStage(attempt, surface);
+        finishBtDone(attempt, rt);
+        const successMsg = g('aux.doneSuccess', surface, {
+          email: attempt.email,
+          key_id: keep.keyId,
+          replaced_key_id: null,
+        });
+        const result = { kind: 'done', message: `${successMsg}${rtSuffix(rt, surface)}`, keyId: keep.keyId, email: attempt.email, route: 'keep' };
+        if (rt) result.rt = rtSummary(rt);
+        return result;
       }
 
       let decision = decide(L, K0, attempt);
@@ -730,11 +1048,12 @@ export function createLoginFlow(deps) {
         return { kind: 'failed', code: 'discarded', reason: d.reason, message: extra ? `${base}\n${extra}` : base };
       }
 
-      const ok = writeKeymeta({ key_id: r7b.key_id, issued_at: now(), route: decision.route, email: attempt.email });
+      // 🔴 H1: 鍵ファイルの書込が成功した後だけ key_fp を残す（④' の失敗経路には残さない）
+      const ok = writeKeymeta({ key_id: r7b.key_id, issued_at: now(), route: decision.route, email: attempt.email, key_fp: keyFingerprint(r7b.api_key) });
       if (ok) deleteBreadcrumb();
-      tokenStore.discardToken(attempt);
-      tokenStore.endAttempt(attempt);
-      tokenStore.clearAuthFailure(); // 🔴 W1: done を組み立てるときだけクリアする（W158）
+      // 🔴 0.7.0（D-9 ②）: BT の鍵を保存した後、同じ試行の寿命の中で RT 鍵を取る。
+      const rt = await runRtStage(attempt, surface);
+      finishBtDone(attempt, rt);
 
       // 🔴 H3: D-4 必須の 4 要素（email 復唱 / 置き換えた鍵の key_id 復唱 /
       // 再起動案内 / 上限2本の注意）を aux.doneSuccess から必ず組み込む。
@@ -743,8 +1062,10 @@ export function createLoginFlow(deps) {
         key_id: r7b.key_id,
         replaced_key_id: decision.key_id ?? null,
       });
-      const message = case9 ? `${g('case.9', surface)}\n${successMsg}` : successMsg;
-      return { kind: 'done', message, keyId: r7b.key_id, email: attempt.email, route: decision.route };
+      const message = `${case9 ? `${g('case.9', surface)}\n${successMsg}` : successMsg}${rtSuffix(rt, surface)}`;
+      const result = { kind: 'done', message, keyId: r7b.key_id, email: attempt.email, route: decision.route };
+      if (rt) result.rt = rtSummary(rt);
+      return result;
     } finally {
       releaseLock(lockNonce); // 🔴 保存/破棄はすべて解放の前（W28）
     }
@@ -1139,18 +1460,21 @@ export function createLoginFlow(deps) {
         return { kind: 'failed', code: 'discarded', reason: d.reason, message: extra ? `${base}\n${extra}` : base };
       }
 
-      const ok = writeKeymeta({ key_id: r7b.key_id, issued_at: now(), route: decision.route, email: attempt.email });
+      // 🔴 H1: 鍵ファイルの書込が成功した後だけ key_fp を残す（④' の失敗経路には残さない）
+      const ok = writeKeymeta({ key_id: r7b.key_id, issued_at: now(), route: decision.route, email: attempt.email, key_fp: keyFingerprint(r7b.api_key) });
       if (ok) deleteBreadcrumb();
-      tokenStore.discardToken(attempt);
-      tokenStore.endAttempt(attempt);
-      tokenStore.clearAuthFailure(); // 🔴 W1
+      // 🔴 0.7.0（D-9 ②）: AWAIT_REPLACE 経由の BT 完了でも同じ試行の中で RT 鍵を取る。
+      const rt = await runRtStage(attempt, surface);
+      finishBtDone(attempt, rt);
       const successMsg = g('aux.doneSuccess', surface, {
         email: attempt.email,
         key_id: r7b.key_id,
         replaced_key_id: decision.key_id ?? null,
       });
-      const message = case9 ? `${g('case.9', surface)}\n${successMsg}` : successMsg;
-      return { kind: 'done', message, keyId: r7b.key_id, email: attempt.email, route: decision.route };
+      const message = `${case9 ? `${g('case.9', surface)}\n${successMsg}` : successMsg}${rtSuffix(rt, surface)}`;
+      const result = { kind: 'done', message, keyId: r7b.key_id, email: attempt.email, route: decision.route };
+      if (rt) result.rt = rtSummary(rt);
+      return result;
     } finally {
       releaseLock(lockNonce);
     }
@@ -1159,7 +1483,9 @@ export function createLoginFlow(deps) {
   // 🔴 A-H1: same lock-release-before-network-effects reasoning as
   // runProvisioning's wrapper above.
   async function completeReplace(attempt, replaceKeyId, surface) {
-    const result = await completeReplaceLocked(attempt, replaceKeyId, surface);
+    const result = attempt.replacePurpose === 'rt' && rtLeg
+      ? await completeRtReplaceLocked(attempt, replaceKeyId, surface)
+      : await completeReplaceLocked(attempt, replaceKeyId, surface);
     if (result && result.kind === 'done') {
       const initOk = await fireReadyEffects();
       if (!initOk) result.message = `${result.message}\n${g('aux.readyInitFailed', surface)}`;
@@ -1172,7 +1498,7 @@ export function createLoginFlow(deps) {
       // (ii): 一覧を再提示（新規フローを開始しない）
       const keys = tokenStore.getSnapshot(attempt);
       const deadline = tokenStore.remaining(attempt);
-      return { kind: 'await_replace', keys, deadline, message: buildAwaitReplaceMessage(keys, surface, deadline) };
+      return { kind: 'await_replace', keys, deadline, message: awaitReplaceMessageFor(attempt, keys, surface, deadline) };
     }
     const snapshot = tokenStore.getSnapshot(attempt) || [];
     const matched = snapshot.find((k) => k.key_id === replaceKeyId);
@@ -1184,7 +1510,7 @@ export function createLoginFlow(deps) {
         keys: snapshot,
         deadline,
         code: 'replace_mismatch',
-        message: buildAwaitReplaceMessage(snapshot, surface, deadline),
+        message: awaitReplaceMessageFor(attempt, snapshot, surface, deadline),
       };
     }
     // 🔴 R-H3: `replace_key_id` alone used to be sufficient to rotate another
@@ -1201,7 +1527,7 @@ export function createLoginFlow(deps) {
         keys: snapshot,
         deadline,
         code: 'confirm_required',
-        message: buildAwaitReplaceMessage(snapshot, surface, deadline),
+        message: awaitReplaceMessageFor(attempt, snapshot, surface, deadline),
       };
     }
     inFlightState = true;
@@ -1260,7 +1586,17 @@ export function createLoginFlow(deps) {
       && tokenStore.getSnapshot(pendingRecord) != null;
 
     if (!awaitReplaceActive) {
-      const isReady = surface === 'mcp' ? !!keyProvider.hasKey() : !!keyProvider.readCached();
+      const btReady = surface === 'mcp' ? !!keyProvider.hasKey() : !!keyProvider.readCached();
+      // 🔴 0.7.0（2026-10-03 mcp-client 担当セッション決定）: OIDC で RT 段が
+      // 有効なとき、「既にログイン済み」は BT と RT の両方の鍵があるときだけ。
+      // RT の鍵が無ければログインへ進める（BT の鍵は下の keep 分岐で保つ）。
+      // 🔴 W1: BT と同じ基準にそろえる（mcp = メモリ / tty = ファイル）。ファイル
+      // 基準のままだと、別プロセスが RT 鍵を書いたあと、このプロセスは
+      // rt.apiKey=null のまま「既にログイン済み」を返し続け、再起動まで直らない。
+      const rtReady = !rtLeg || (() => {
+        try { return surface === 'mcp' ? !!rtLeg.keyProvider.hasKey() : !!rtLeg.keyProvider.readCached(); } catch { return false; }
+      })();
+      const isReady = btReady && rtReady;
       if (isReady) {
         // 🔴 mcp は常に ready で短絡（W-A50 の「同じ PC で動いている TradeOS は
         // 約 1 分以内に自動で切り替わる」は tty の明示的な取り直し専用）。

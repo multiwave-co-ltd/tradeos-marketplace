@@ -277,8 +277,13 @@ const BLOCK_TEXT = {
 function buildConsequences(surface, { canReturnToLegacy, legacyKeyPresent, identity } = {}) {
   const parts = [];
 
-  // ① 常時
-  parts.push('切替後はリアルトレード（`rt_*`）は使えません（従来方式でのみ利用可）。');
+  // ① 常時 — 🔴 0.7.0（新 D-9・2026-10-02 Aro 決裁 ■1）で差し替え。旧文言
+  // 「切替後は rt_* が使えない・従来方式でのみ利用可」は 0.6.0 のもの（訂正）。
+  // ブロック数 32 は変えない（同じ block.consequences の ① を置き換えるだけ）。
+  parts.push(
+    'TradeOS ログインではリアルトレード（`rt_*`）も利用できます。ログインの際にリアルトレードの鍵も取得します' +
+      '（リアルトレードの連携は TradeOS のアプリ一覧で行います。取得できなかった場合もバックテストはそのまま使えます）。'
+  );
 
   // ② 常時
   parts.push(
@@ -412,6 +417,69 @@ const AUX_TEXT = {
   // 存在しない）。
   'aux.grace401Retry': () =>
     '接続確認中です。数秒待って再実行してください。',
+
+  // 🔴 0.7.0（spec §1.5 / D-9 / §5 #12 W1）: OIDC の RT の案内。code は
+  // index.js の rtOidcFailure（プロセス内の別記録・rtGate.noteFailure は通さ
+  // ない）と login-flow.js の RT 段の結果。独立キーではなく 1 つの aux キーの
+  // variant（GUIDANCE_KEYS の 32 計数を増やさない）。🔴 `entitlement_inactive`
+  // を「クライアントの更新が必要」（KEY_BAD_TIER）や認証失敗（KEY_AUTH）の
+  // 文言に写さない（レビュー R1 H1）。内部の英語 code は見せない。
+  'aux.rt': (surface, params = {}) => {
+    const relogin = surface === 'tty' ? '`--setup` を実行' : '`tradeos_login` を実行';
+    switch (params && params.code) {
+      case undefined:
+      case null:
+      case '':
+        return surface === 'tty'
+          ? 'リアルトレードの鍵はまだありません。`--setup` を実行すると RT の鍵を取得します。'
+          : 'リアルトレードの鍵はまだありません。`tradeos_login` を実行すると RT の鍵を取得します（バックテストの鍵はそのまま使えます）。';
+      case 'not_linked':
+        return 'リアルトレードが連携されていません。アプリ一覧から RT を連携してください。';
+      case 'backend_not_linkable':
+        return 'リアルトレードはまだ準備中です。準備が整うまでお待ちください。';
+      case 'entitlement_inactive':
+        return 'ご契約が有効でないため、リアルトレードの鍵を発行できません。';
+      case 'email_not_verified':
+        return 'メール確認が済むまでリアルトレードは利用できません。';
+      case 'rekeying':
+        return 'リアルトレードの鍵の差し替え手続き中のため、完了までお待ちください。';
+      case 'account_disabled':
+        return 'リアルトレードの口座の切り替えが完了している可能性があります。' +
+          `もう一度 ${relogin}してください。解決しない場合は MultiWave へご連絡ください。`;
+      case 'rate_limited': {
+        const sec = params.retryAfterSec;
+        if (typeof sec === 'number' && Number.isFinite(sec) && sec > 0) {
+          return `リアルトレードの鍵の発行は1時間に5回までのため上限に達しました。約${Math.ceil(sec / 60)}分後にもう一度ログインしてください。`;
+        }
+        return 'リアルトレードの鍵の発行は1時間に5回までのため上限に達しました。しばらくしてからもう一度ログインしてください。';
+      }
+      case 'key_state_changed':
+        return `他の端末でリアルトレードの鍵の状態が変わりました。もう一度 ${relogin}してください。`;
+      case 'await_replace':
+        return 'リアルトレードの鍵が上限（2本）に達しています。ログインの応答に出した一覧から、置き換える鍵を選んでください。';
+      case 'expired':
+        return `ログインの有効期限が切れたため、リアルトレードの鍵を取得できませんでした。もう一度 ${relogin}してください。`;
+      case 'discarded':
+        return 'リアルトレードの鍵の取得中にログアウト操作が検出されたため、鍵は保存しませんでした。';
+      case 'cache_write_failed':
+        return 'リアルトレードの鍵は発行されましたが、この端末への保存に失敗しました。次回ログイン時に置き換えます。';
+      case 'unauthorized':
+        return `リアルトレードの鍵が無効になりました。もう一度 ${relogin}すると RT の鍵を取得し直します。`;
+      case 'reissue_uncertain':
+        return 'リアルトレードの鍵の取得に失敗しました。サーバー側で鍵が発行されている可能性があります。次回ログイン時に置き換えます。';
+      case 'clear_failed':
+        return 'リアルトレードの鍵ファイルを削除できませんでした。`~/.tradeos/oidc-rt-apikey` を手動で削除してください。';
+      default:
+        return `リアルトレードの鍵を取得できませんでした。しばらくしてから ${relogin}してください。`;
+    }
+  },
+
+  // 0.7.0: `done`（BT のログイン成功）に添える RT の結果の一文（§1.5「done に
+  // RT の結果を一文添える」）。失敗でも BT の成功は取り消さない。
+  'aux.rtLoginResult': (surface, params = {}) => {
+    if (params.status === 'ok') return 'リアルトレードの鍵も取得しました。';
+    return `リアルトレード: ${AUX_TEXT['aux.rt'](surface, params)}（バックテストはこのまま使えます）`;
+  },
 
   // D-4 必須の 4 要素: email 復唱 / 置き換えた鍵の key_id 復唱（あれば）/
   // 再起動案内 / 上限2本・他端末の鍵が無効になりうる注意。

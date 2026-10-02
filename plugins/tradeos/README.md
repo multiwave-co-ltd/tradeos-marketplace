@@ -7,7 +7,9 @@ iTRADE のバックテスト・戦略アシスタントを Claude Code から使
 - `.mcp.json` — stdio MCP サーバー定義（`node ${CLAUDE_PLUGIN_ROOT}/server/index.js`）
 - `server/index.js` — stdio↔HTTPS プロキシ（Node 標準ライブラリのみ・クロスプラットフォーム）
   - 通常起動: 既定は TradeOS ログイン（OIDC）。`~/.tradeos/oidc-apikey` があればそのままプロキシし、無ければ `tradeos_login` ツール呼び出しでログインを案内する。`userConfig` の 2 欄（下記）が両方入力されている場合のみ従来方式で動作
-  - `--setup`: 対話的な TradeOS ログイン（既定・ブラウザ or デバイスコード方式）
+  - TradeOS ログインでもリアルトレードを利用する（0.4.0 以降）。ログインの際にバックテストの鍵に続けてリアルトレードの鍵（`~/.tradeos/oidc-rt-apikey`）も取得する。従来方式のリアルトレードの鍵（`~/.tradeos/rt-apikey`）は TradeOS ログインでは読まない
+  - 接続先: TradeOS ログインでは新しい接続先（バックテスト・リアルトレードとも）、従来方式では従来の接続先のまま。🔴 新しい接続先の稼働は 10 月下旬の見込みで、0.4.0 はそれまで配布しない
+  - `--setup`: 対話的な TradeOS ログイン（既定・ブラウザ or デバイスコード方式）。リアルトレードの鍵も同じ試行の中で取得する
   - `--setup --legacy`: 対話的に iTRADE ユーザー名/パスワードを入力し、従来方式のスコープ付き API キーを発行（パスワードは非保存）。実行後は次回起動から従来方式で動作する
 - `skills/tradeos-help/` — TradeOS の使い方スキル
 - `commands/tradeos-setup.md` — `/tradeos-setup` セットアップ支援コマンド

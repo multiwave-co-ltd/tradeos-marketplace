@@ -33,6 +33,9 @@ const DEADLINE_MIN_MS = 60_000;
 const DEADLINE_MAX_MS = 300_000;
 const DEADLINE_SAFETY_MARGIN_MS = 30_000;
 
+// 0.7.0: the purposes an access_token may be spent on, once each (D-9 ②).
+const TAKE_PURPOSES = ['bt', 'rt'];
+
 class TokenStoreError extends Error {
   constructor(code, message) {
     super(message);
@@ -249,6 +252,7 @@ export function createTokenStore({ dir, now = Date.now }) {
       epochFileValue,
       deadline: now() + clampDeadlineMs(expiresIn),
       tokenTaken: false,
+      takenPurposes: [],
       consented: !!consented,
       ended: false,
       accessToken,
@@ -265,12 +269,35 @@ export function createTokenStore({ dir, now = Date.now }) {
     return attempt.accessToken;
   }
 
-  function take(attempt) {
+  // 🔴 0.7.0 (spec D-7 注記 / D-9 ② / レビュー R2 N1): single-use is now "once
+  // per PURPOSE" — `take(attempt, 'bt')` and `take(attempt, 'rt')` are each
+  // allowed exactly once; a second take for the same purpose throws
+  // DISCARDED. The token string itself is only dropped once EVERY purpose has
+  // been taken (or discardToken() / invalidate() / endAttempt runs), so the
+  // RT stage that follows a successful BT #7b in the same attempt still has a
+  // Bearer for its GET / POST. The deadline stays shared by the whole attempt
+  // (assertLive checks it on every peek / take). A missing purpose means
+  // 'bt' (the 0.6.0 call shape).
+  function take(attempt, purpose = 'bt') {
+    if (!TAKE_PURPOSES.includes(purpose)) {
+      throw new TokenStoreError('BAD_PURPOSE', `unknown token purpose: ${String(purpose)}`);
+    }
     assertLive(attempt);
+    if (!attempt.takenPurposes) attempt.takenPurposes = [];
+    if (attempt.takenPurposes.includes(purpose)) {
+      throw new TokenStoreError('DISCARDED', `access_token has already been used for ${purpose}`);
+    }
+    attempt.takenPurposes.push(purpose);
     attempt.tokenTaken = true;
     const token = attempt.accessToken;
-    attempt.accessToken = null; // take-and-invalidate: single-use
+    if (TAKE_PURPOSES.every((p) => attempt.takenPurposes.includes(p))) {
+      attempt.accessToken = null; // every purpose spent: drop the token string
+    }
     return token;
+  }
+
+  function tokenTakenFor(attempt, purpose) {
+    return !!(attempt && attempt.takenPurposes && attempt.takenPurposes.includes(purpose));
   }
 
   function discardToken(attempt) {
@@ -382,6 +409,7 @@ export function createTokenStore({ dir, now = Date.now }) {
     matchesBaseline,
     peek,
     take,
+    tokenTakenFor,
     discardToken,
     snapshotKeys,
     getSnapshot,

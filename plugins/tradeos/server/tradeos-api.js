@@ -1,5 +1,5 @@
 // TradeOS MCP client — TradeOS product API (#5 provision-bt / #7 GET / #7b
-// POST bt-apikey).
+// POST bt-apikey / 0.7.0: GET・POST・DELETE rt-apikey — spec §1.5).
 //
 // 🔴 This module never reads process.env or argv (impl-blueprint.md §1.2 —
 // env is read only by index.js and passed in via createTradeosApi()'s
@@ -385,6 +385,14 @@ export const KNOWN_API_ERROR_CODES = new Set([
   // DELETE #7c からは返らない。
   'account_disabled',
   'rate_limited',
+  // 🔴 0.7.0 (spec §1.5 / §5 #12 W6): the RT key contract (`/me/rt-apikey`).
+  // `entitlement_inactive` (403 — lapsed: new issue / rotate stopped; BT
+  // uses the same code) and `backend_not_linkable` (503 —
+  // TRADEOS_LINK_RT_ENABLED is OFF). `not_linked` is already above. Adding
+  // them here also lets index.js's KNOWN_UPSTREAM_ERROR_CODES echo them into
+  // stderr `detail` (never to the user for a 403 — W-N2).
+  'entitlement_inactive',
+  'backend_not_linkable',
 ]);
 
 /**
@@ -610,7 +618,140 @@ export function createTradeosApi({
     throw new TradeosApiError(`TradeOS API #7b bt-apikey の再発行が失敗しました（status=${status}）。`, { status, code });
   }
 
-  return { provisionBt, listKeys, reissueKey };
+  // ---------------------------------------------------------------------
+  // 0.7.0 — RT key endpoints (spec §1.5・確定 2026-10-02 吉田さん §9 R-1)
+  //
+  //   GET    {apiBase}/me/rt-apikey            — #7 と同形（enabled 全件・生値なし）
+  //   POST   {apiBase}/me/rt-apikey            — #7b と同じ 5 分岐・label 必須・
+  //                                               生値は応答 1 回だけ
+  //   DELETE {apiBase}/me/rt-apikey/{key_id}   — #7c と同形（204 冪等・他人の /
+  //                                               無い鍵は 404）
+  //
+  // RT 固有のエラー: 404 not_linked / 503 backend_not_linkable / 403
+  // entitlement_inactive / 409 rekeying・account_disabled / 429 rate_limited。
+  // 判定は status + error.code だけ（本文・message は使わない・R-W23）。
+  // ---------------------------------------------------------------------
+
+  /**
+   * GET /me/rt-apikey.
+   * @param {string} token
+   * @returns {Promise<Array<{key_id: string, label: string|null, created_at: string|null, last_used_at: string|null}>>}
+   */
+  async function listRtKeys(token) {
+    const url = new URL(`${base}/me/rt-apikey`);
+    const { status, json } = await request('GET', url, { ...httpOpts, token });
+    if (status === 200) return extractKeysArray(json);
+    const { code } = extractErrorCode(json);
+    if (status === 404) {
+      // RT has no provisioning step (#5 相当は無い) — a 404 is "RT is not
+      // linked" unless the server says otherwise.
+      throw new TradeosApiError('リアルトレードが連携されていません。', { status, code: code ?? 'not_linked' });
+    }
+    throw rtCommonError(status, code, undefined, 'GET');
+  }
+
+  /**
+   * POST /me/rt-apikey. Same 5 branches as #7b; `label` is REQUIRED.
+   * @param {string} token single-use for the 'rt' purpose
+   * @param {{key_id?: string, label: string}} args
+   * @returns {Promise<{status: 201|200, api_key: string, key_id: string}>}
+   */
+  async function reissueRtKey(token, { key_id, label }) {
+    if (!label) throw new Error('reissueRtKey: label is required on every POST /me/rt-apikey call');
+    const url = new URL(`${base}/me/rt-apikey`);
+    const trimmedKeyId = typeof key_id === 'string' ? key_id.trim() : '';
+    const doRequest = (lbl) => {
+      const body = {};
+      if (trimmedKeyId !== '') body.key_id = trimmedKeyId;
+      if (lbl !== undefined) body.label = lbl;
+      return request('POST', url, { ...httpOpts, token, body });
+    };
+
+    let { status, json, headers } = await doRequest(label);
+    if (status === 400) {
+      const { code: badCode } = extractErrorCode(json);
+      if (badCode === 'invalid_label') {
+        ({ status, json, headers } = await doRequest(undefined));
+        const retryErr = extractErrorCode(json);
+        if (status === 400 && retryErr.code === 'invalid_label') {
+          throw new TradeosApiError('TradeOS API rt-apikey が label を拒否しました。', { status, code: 'invalid_label' });
+        }
+      }
+    }
+
+    if (status === 201 || status === 200) {
+      const api_key = typeof json?.api_key === 'string' ? json.api_key : undefined;
+      const respKeyId = typeof json?.key_id === 'string' ? json.key_id : undefined;
+      if (!api_key || !respKeyId || !/^[0-9a-f]{32}$/i.test(respKeyId)) {
+        throw new TradeosApiError('TradeOS API rt-apikey の応答形式が不正です。', { status, code: 'MALFORMED' });
+      }
+      return { status, api_key, key_id: respKeyId };
+    }
+
+    const { code } = extractErrorCode(json);
+    if (status === 400 && code === 'key_id_required') {
+      throw new TradeosApiError('TradeOS API rt-apikey が key_id を要求しました（枠が上限に達しています）。', { status, code });
+    }
+    if (status === 404 && code === 'key_not_found') {
+      throw new TradeosApiError('指定したリアルトレードの鍵が見つかりませんでした。', { status, code });
+    }
+    if (status === 404) {
+      throw new TradeosApiError('リアルトレードが連携されていません。', { status, code: code ?? 'not_linked' });
+    }
+    throw rtCommonError(status, code, headers, 'POST');
+  }
+
+  /**
+   * DELETE /me/rt-apikey/{key_id}. 204 is idempotent; another user's or a
+   * missing key is 404.
+   * @param {string} token
+   * @param {string} keyId 32 hex — validated before it is put into the path
+   * @returns {Promise<{status: 204}>}
+   */
+  async function revokeRtKey(token, keyId) {
+    const id = typeof keyId === 'string' ? keyId.trim() : '';
+    if (!/^[0-9a-f]{32}$/i.test(id)) {
+      // Never let a caller-supplied string shape the request path.
+      throw new TradeosApiError('key_id の形式が不正です。', { code: 'MALFORMED' });
+    }
+    const url = new URL(`${base}/me/rt-apikey/${id}`);
+    const { status, json } = await request('DELETE', url, { ...httpOpts, token });
+    if (status === 204 || status === 200) return { status: 204 };
+    const { code } = extractErrorCode(json);
+    if (status === 404) {
+      throw new TradeosApiError('指定したリアルトレードの鍵が見つかりませんでした。', { status, code: code ?? 'key_not_found' });
+    }
+    throw rtCommonError(status, code, undefined, 'DELETE');
+  }
+
+  // The RT-specific refusals shared by GET / POST / DELETE (§1.5).
+  function rtCommonError(status, code, headers, op) {
+    if (status === 401) {
+      return new TradeosApiError('TradeOS API への認証に失敗しました。', { status, code });
+    }
+    if (status === 503 && code === 'backend_not_linkable') {
+      return new TradeosApiError('リアルトレードはまだ準備中です。', { status, code });
+    }
+    if (status === 403 && code === 'entitlement_inactive') {
+      return new TradeosApiError('ご契約が有効でないため、リアルトレードの鍵を発行できません。', { status, code });
+    }
+    if (status === 403 && code === 'email_not_verified') {
+      return new TradeosApiError('メール確認が済むまで利用できません。', { status, code });
+    }
+    if (status === 409 && code === 'rekeying') {
+      return new TradeosApiError('鍵の差し替え手続き中です。', { status, code });
+    }
+    if (status === 409 && code === 'account_disabled') {
+      return new TradeosApiError('この口座は現在無効です。', { status, code });
+    }
+    if (status === 429 && code === 'rate_limited') {
+      const retryAfterSec = parseRetryAfterSeconds(headers);
+      return new TradeosApiError('TradeOS API rt-apikey が発行回数の上限に達しました。', { status, code, retryAfterSec });
+    }
+    return new TradeosApiError(`TradeOS API rt-apikey (${op}) が失敗しました（status=${status}）。`, { status, code });
+  }
+
+  return { provisionBt, listKeys, reissueKey, listRtKeys, reissueRtKey, revokeRtKey };
 }
 
 export { TradeosApiError };

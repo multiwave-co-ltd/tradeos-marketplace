@@ -120,15 +120,63 @@ test('S-7: begin() auto-ends a stale (deadline-exceeded) record and continues', 
 
 // --- S-8 / S-9: peek / take -------------------------------------------------
 
-test('S-8: peek() after take() throws', () => {
+// 🔴 0.7.0 (D-9 ② / R2 N1): single-use is per purpose. The 0.6.0 assertion
+// "peek() after take() throws" now holds only once BOTH purposes are spent.
+test('S-8: take() is once per purpose; the token is dropped only after bt AND rt are taken', () => {
   const dir = freshDir();
   writeFileSync(epochPath(dir), 'epoch-v1');
   const store = createTokenStore({ dir });
   const attempt = store.begin(beginArgs());
-  const token = store.take(attempt);
+  const token = store.take(attempt); // default purpose = 'bt'
   assert.equal(token, 'tok-abc');
-  assert.throws(() => store.peek(attempt));
-  assert.throws(() => store.take(attempt));
+  assert.throws(() => store.take(attempt), (e) => e.code === 'DISCARDED', 'a second bt take is refused');
+  assert.throws(() => store.take(attempt, 'bt'), (e) => e.code === 'DISCARDED');
+  assert.equal(store.peek(attempt), 'tok-abc', 'the RT stage still has a Bearer after the BT take');
+  assert.equal(store.take(attempt, 'rt'), 'tok-abc', 'rt gets its own single take');
+  assert.throws(() => store.take(attempt, 'rt'), (e) => e.code === 'DISCARDED', 'a second rt take is refused');
+  assert.throws(() => store.peek(attempt), 'both purposes spent: the token is gone');
+  assert.equal(store.tokenTakenFor(attempt, 'bt'), true);
+  assert.equal(store.tokenTakenFor(attempt, 'rt'), true);
+});
+
+test('S-8b: rt may be taken first; bt then still gets exactly one take', () => {
+  const dir = freshDir();
+  writeFileSync(epochPath(dir), 'epoch-v1');
+  const store = createTokenStore({ dir });
+  const attempt = store.begin(beginArgs());
+  assert.equal(store.take(attempt, 'rt'), 'tok-abc');
+  assert.equal(store.take(attempt, 'bt'), 'tok-abc');
+  assert.throws(() => store.take(attempt, 'bt'), (e) => e.code === 'DISCARDED');
+});
+
+test('S-8c: an unknown purpose is refused and does not consume anything', () => {
+  const dir = freshDir();
+  writeFileSync(epochPath(dir), 'epoch-v1');
+  const store = createTokenStore({ dir });
+  const attempt = store.begin(beginArgs());
+  assert.throws(() => store.take(attempt, 'xx'), (e) => e.code === 'BAD_PURPOSE');
+  assert.equal(store.take(attempt, 'bt'), 'tok-abc');
+});
+
+test('S-8d: the shared deadline also bounds the rt take (EXPIRED after the attempt deadline)', () => {
+  const dir = freshDir();
+  writeFileSync(epochPath(dir), 'epoch-v1');
+  let t = 1_000_000;
+  const store = createTokenStore({ dir, now: () => t });
+  const attempt = store.begin(beginArgs({ expiresIn: 90 }));
+  store.take(attempt, 'bt');
+  t += 61_000;
+  assert.throws(() => store.take(attempt, 'rt'), (e) => e.code === 'EXPIRED');
+});
+
+test('S-8e: discardToken() after a bt take also kills the rt purpose', () => {
+  const dir = freshDir();
+  writeFileSync(epochPath(dir), 'epoch-v1');
+  const store = createTokenStore({ dir });
+  const attempt = store.begin(beginArgs());
+  store.take(attempt, 'bt');
+  store.discardToken(attempt);
+  assert.throws(() => store.take(attempt, 'rt'), (e) => e.code === 'DISCARDED');
 });
 
 test('S-9: matchesBaseline() still works after take()', () => {

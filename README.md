@@ -10,7 +10,7 @@
 <br/>
 
 [![Claude Code](https://img.shields.io/badge/Claude_Code-plugin-6C5CE7?style=for-the-badge)](https://code.claude.com/docs/en/plugins)
-[![Version](https://img.shields.io/badge/version-0.3.0-blue?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace)
+[![Version](https://img.shields.io/badge/version-0.4.0-blue?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace)
 [![Tools](https://img.shields.io/badge/MCP-44_BT_+_9_RT_+_3_auth_+_1_prompt-orange?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace/tree/main/plugins/tradeos)
 [![Platform](https://img.shields.io/badge/platform-macOS_·_Linux_·_Windows-informational?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace)
 [![License](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace/blob/main/LICENSE)
@@ -126,6 +126,17 @@ MCP プロキシは **Node.js 標準ライブラリのみ**で書かれ、依存
 - 接続先は **バックテストサーバー**と**リアルトレードサーバー（参照専用）**の2系統
 - 実際の防御はクライアント側の秘匿ではなく、**サーバー側の3層ゲート**（APIキーのスコープ × アカウント認証 × 契約プランのエンタイトルメント）で行われます
 - 本プラグインがリアルトレード側で接続するエンドポイントは**参照専用**で、発注・資金移動のツールを持ちません
+
+---
+
+## 📝 変更履歴
+
+| 版 | 内容 |
+|----|------|
+| 0.4.0 | **TradeOS ログインでもリアルトレードを利用可能**（ログイン時にリアルトレードの鍵も取得）・**新しい接続先**（TradeOS ログイン時はバックテスト・リアルトレードとも新しいサーバーへ接続。従来方式の接続先は変わりません） |
+| 0.3.0 | TradeOS ログイン（パスワード不要）を既定の認証方式に |
+
+> ⚠️ **0.4.0 は準備中で、まだ配布していません。** 新しい接続先の稼働は 10 月下旬の見込みです。稼働までは 0.3.0 をお使いください（0.4.0 を先に入れると、TradeOS ログインでは新しい接続先が応答せず利用できません）。
 
 ---
 

@@ -46,7 +46,7 @@
 //   - reads environment variables (D-10 / A-64 / W-A28)
 //   - resolves plugin-specific credential sources (argv / CLAUDE_PLUGIN_OPTION_* / env)
 //   - assembles the key providers (`createOidcProvider` の 3 パスはここだけ)
-//   - substitutes `UPSTREAMS.bd.mcpUrl` (before the derive loop — A-90)
+//   - substitutes `UPSTREAMS.bd.mcpUrl` / `UPSTREAMS.rt.mcpUrl` (before the derive loop — A-90 / D-15)
 //   - dispatches `--setup` / `--setup --legacy`
 // Every policy decision lives in the modules it wires together; a 401 verdict,
 // for instance, comes from `provider.on401()` and is only *executed* here.
@@ -104,6 +104,10 @@ const OIDC_KEYMETA_FILE = join(CACHE_DIR, 'oidc-keymeta.json');
 const OIDC_GATE_FILE = join(CACHE_DIR, 'oidc-gate.json');
 const LEGACY_BD_CACHE_FILE = join(CACHE_DIR, 'apikey');
 const LEGACY_RT_CACHE_FILE = join(CACHE_DIR, 'rt-apikey');
+// 🔴 0.7.0（新 D-9）: OIDC の RT 鍵は OIDC 専用の別キャッシュ。legacy の
+// `rt-apikey` は OIDC では引き続き読まない（混線防止）。
+const OIDC_RT_CACHE_FILE = join(CACHE_DIR, 'oidc-rt-apikey');
+const OIDC_RT_KEYMETA_FILE = join(CACHE_DIR, 'oidc-rt-keymeta.json');
 
 function fileNonEmpty(path) {
   try {
@@ -259,14 +263,16 @@ if (FLOW_ENV === 'browser' || FLOW_ENV === 'device') {
 // D-13: `tradeos-mcp-client/<version> (auth=oidc-device | oidc-browser | legacy)`
 const USER_AGENT = `tradeos-mcp-client/${VERSION} (auth=${IS_OIDC ? `oidc-${OIDC_FLOW}` : 'legacy'})`;
 
-// --- D-10: TRADEOS_BD_MCP_URL (loopback only, OIDC only) --------------------
+// --- D-10 / D-15: TRADEOS_BD_MCP_URL / TRADEOS_RT_MCP_URL (loopback only, OIDC only)
 // 🔴 The point of this env is the ⑥ local e2e: a key minted against a local API
 // base must reach a LOCAL atrasbtmcp. Allowing an arbitrary host would let
 // whoever controls the environment redirect an api_key. Prefix matching is not
 // enough — `127.0.0.1.evil.example` and `127.0.0.1@evil.example` both start
 // with the loopback literal (R-W53).
 
-function validateBdMcpUrl(value) {
+// 🔴 0.7.0（D-15）: BD と RT で同じ検証を共用する（セキュリティ判断を 2 つに
+// 複製しない・D-10）。
+function validateMcpUrlOverride(value) {
   let url;
   try {
     url = new URL(value);
@@ -283,21 +289,32 @@ function validateBdMcpUrl(value) {
   return { url };
 }
 
-const BD_MCP_URL_ENV = (process.env.TRADEOS_BD_MCP_URL || '').trim();
-let bdMcpUrlOverride = null;
-if (BD_MCP_URL_ENV) {
+function readMcpUrlOverride(envName) {
+  const raw = (process.env[envName] || '').trim();
+  if (!raw) return null;
   if (!IS_OIDC) {
     // W37 / A-88: never let an env change where a legacy api_key is sent.
-    process.stderr.write(`${LOG} WARNING: TRADEOS_BD_MCP_URL は従来方式（ユーザー名/パスワード）では無視されます。\n`);
-  } else {
-    const verdict = validateBdMcpUrl(BD_MCP_URL_ENV);
-    if (verdict.error) {
-      process.stderr.write(`${LOG} 設定エラー: TRADEOS_BD_MCP_URL が不正です（${verdict.error}）。\n`);
-      process.exit(1);
-    }
-    bdMcpUrlOverride = verdict.url;
+    process.stderr.write(`${LOG} WARNING: ${envName} は従来方式（ユーザー名/パスワード）では無視されます。\n`);
+    return null;
   }
+  const verdict = validateMcpUrlOverride(raw);
+  if (verdict.error) {
+    process.stderr.write(`${LOG} 設定エラー: ${envName} が不正です（${verdict.error}）。\n`);
+    process.exit(1);
+  }
+  return verdict.url;
 }
+
+const bdMcpUrlOverride = readMcpUrlOverride('TRADEOS_BD_MCP_URL');
+const rtMcpUrlOverride = readMcpUrlOverride('TRADEOS_RT_MCP_URL');
+
+// --- D-15: MCP endpoints ---------------------------------------------------
+// OIDC モードの既定は新 MCP。🔴 legacy は旧 URL のまま（従来方式の鍵の送り先を
+// 変えない）。上書き env は OIDC のときだけ効く（上の readMcpUrlOverride）。
+const LEGACY_BD_MCP_URL = 'https://bd01.atrasweb.com/atras.product.atrasbtmcp/mcp';
+const LEGACY_RT_MCP_URL = 'https://rt01.atrasweb.com/atras.product.atrasrtmcp/mcp';
+const OIDC_BD_MCP_URL = 'https://bd.tradeos.tokyo/mcp/jp';
+const OIDC_RT_MCP_URL = 'https://rt.tradeos.tokyo/mcp/jp';
 
 // --- Upstreams -------------------------------------------------------------
 // Everything that used to be a module-scope singleton (url / apiKey / sessionId
@@ -309,7 +326,7 @@ const UPSTREAMS = {
   bd: {
     id: 'bd',
     label: 'BD',
-    mcpUrl: 'https://bd01.atrasweb.com/atras.product.atrasbtmcp/mcp',
+    mcpUrl: IS_OIDC ? OIDC_BD_MCP_URL : LEGACY_BD_MCP_URL,
     keyUrl: 'https://bd01.atrasweb.com/atras.product.atrasbtweb/Services/GenerateProductApiKey',
     keyBody: () => ({ username: USERNAME, password: PASSWORD }),
     cacheFile: LEGACY_BD_CACHE_FILE,
@@ -319,7 +336,7 @@ const UPSTREAMS = {
   rt: {
     id: 'rt',
     label: 'RT',
-    mcpUrl: 'https://rt01.atrasweb.com/atras.product.atrasrtmcp/mcp',
+    mcpUrl: IS_OIDC ? OIDC_RT_MCP_URL : LEGACY_RT_MCP_URL,
     keyUrl: 'https://rt01.atrasweb.com/atras.product.atrasweb/Services/GenerateRtApiKey',
     // 🔴 label is version-independent on purpose: the release-time allowlist in
     // spec §7.2 stays a single constant instead of forking per client version.
@@ -335,6 +352,7 @@ const UPSTREAMS = {
 // would leave `url` / `doRequest` pointing at BD01 while only the stderr banner
 // showed the override — a false green.
 if (bdMcpUrlOverride) UPSTREAMS.bd.mcpUrl = bdMcpUrlOverride.href;
+if (rtMcpUrlOverride) UPSTREAMS.rt.mcpUrl = rtMcpUrlOverride.href;
 
 for (const up of Object.values(UPSTREAMS)) {
   const u = new URL(up.mcpUrl);
@@ -426,8 +444,10 @@ const rtGate = {
   noteFailure(up, kind) {
     if (up.id !== 'rt') return;
     // A transport blip must not put RT to sleep — only authoritative refusals
-    // are worth remembering. 🔴 A-23: the existing kind filter already ignores
-    // AUTH_MODE_OIDC, so D-9 needs no change here.
+    // are worth remembering. 🔴 0.7.0（§1.5 / レビュー R1 H1）: this is the
+    // LEGACY RT's memory only. OIDC RT failures never come through here (they
+    // go to rtOidcFailure below) — KEY_AUTH would write the 16-minute backoff
+    // file and stall legacy RT issuance too.
     if (kind !== 'KEY_AUTH' && kind !== 'KEY_BAD_TIER') return;
     up.keyIssue = { failed: true, kind };
     if (kind === 'KEY_AUTH') writeBackoff();
@@ -446,13 +466,40 @@ const rtGate = {
         return 'TradeOS クライアントの更新が必要です。最新版をインストールしてください。';
       case 'MCP_DENIED':
         return 'リアルトレード機能のご利用には対応プランのご契約が必要です。';
-      case 'AUTH_MODE_OIDC':
-        // D-9 ①: OIDC の BT アカウントと legacy の RT 実口座は D5 前は別人格。
-        return 'リアルトレードは従来方式（ユーザー名/パスワード設定）でのみ利用できます。';
       default:
         return 'リアルトレード情報の取得に失敗しました。しばらくしてから再度お試しください。';
     }
   },
+};
+
+// --- rtOidcFailure: the OIDC RT's own failure record (§1.5 / D-9) ----------
+//
+// 🔴 Process memory only, never a file, and never routed through
+// rtGate.noteFailure (review R1 H1): `entitlement_inactive` must not be mapped
+// to KEY_BAD_TIER / KEY_AUTH. 🔴 W-N1: OIDC RT availability looks only at this
+// record (and the OIDC RT key cache — W1), never at the legacy backoff file
+// (`readBackoffUntil`).
+let rtOidcFailure = null; // { code, at, retryAfterSec? } | null
+
+function noteRtOidcOutcome(outcome) {
+  if (!outcome || outcome.status === 'ok') {
+    rtOidcFailure = null;
+    return;
+  }
+  rtOidcFailure = { code: outcome.code || 'server_error', at: Date.now() };
+  if (typeof outcome.retryAfterSec === 'number') rtOidcFailure.retryAfterSec = outcome.retryAfterSec;
+}
+
+function rtOidcMessage() {
+  return guidance('aux.rt', 'mcp', rtOidcFailure
+    ? { code: rtOidcFailure.code, retryAfterSec: rtOidcFailure.retryAfterSec }
+    : {});
+}
+
+const rtStatus = {
+  get: () => rtOidcFailure,
+  clear: () => { rtOidcFailure = null; },
+  message: rtOidcMessage,
 };
 
 class UpstreamError extends Error {
@@ -535,11 +582,23 @@ const rtLegacyProvider = createLegacyProvider({
   request: legacyIssueRequest,
 });
 
+// 🔴 0.7.0（W1）: OIDC では RT も OIDC provider（RT 用のキャッシュ）。
+// `gateFile` は BT と同じファイルを渡す — identity gate はアカウント単位で
+// あり、RT provider から書かれることは無い（login-flow の検出器は BT の
+// provider だけを使う）。
+const rtOidcProvider = createOidcProvider({
+  id: 'rt',
+  up: UPSTREAMS.rt,
+  cacheFile: OIDC_RT_CACHE_FILE,
+  keymetaFile: OIDC_RT_KEYMETA_FILE,
+  gateFile: OIDC_GATE_FILE,
+});
+
 const providers = {
   bd: IS_OIDC ? bdOidcProvider : bdLegacyProvider,
-  rt: rtLegacyProvider,
+  rt: IS_OIDC ? rtOidcProvider : rtLegacyProvider,
 };
-const providerKind = { bd: IS_OIDC ? 'oidc' : 'legacy', rt: 'legacy' };
+const providerKind = { bd: IS_OIDC ? 'oidc' : 'legacy', rt: IS_OIDC ? 'oidc' : 'legacy' };
 
 // --- OIDC login machinery --------------------------------------------------
 //
@@ -591,6 +650,10 @@ const loginFlow = createLoginFlow({
   // (the real pre-await guards on actual tool calls) intentionally keeps the
   // full up.totalMs budget; only this eager, best-effort warm-up shortens it.
   ensureUpstreamInit: () => ensureUpstreamInit(UPSTREAMS.bd, { deadlineMs: EAGER_INIT_DEADLINE_MS }),
+  // 🔴 0.7.0（新 D-9 / W5）: OIDC のときだけ RT 段を有効にする。
+  rtKeyProvider: IS_OIDC ? providers.rt : undefined,
+  rtKeymetaFile: OIDC_RT_KEYMETA_FILE,
+  onRtOutcome: noteRtOidcOutcome,
 });
 
 const envInfo = {
@@ -602,6 +665,13 @@ const envInfo = {
       host: bdMcpUrlOverride.hostname,
       port: bdMcpUrlOverride.port,
       protocol: bdMcpUrlOverride.protocol,
+    }
+    : null,
+  rtMcpUrlOverride: rtMcpUrlOverride
+    ? {
+      host: rtMcpUrlOverride.hostname,
+      port: rtMcpUrlOverride.port,
+      protocol: rtMcpUrlOverride.protocol,
     }
     : null,
 };
@@ -709,10 +779,12 @@ function ensureUpstreamInit(up, { deadlineMs } = {}) {
   return up.initPromise;
 }
 
-// D-9: in OIDC mode RT is not used at all. The tools stay advertised so that
-// calling one explains itself, but no key is minted and no session is opened.
+// 🔴 0.7.0（W1）: legacy = 従来どおり常に true。OIDC = RT 鍵のキャッシュ
+// （`oidc-rt-apikey`）が空でないこと。鍵が無い間は RT ツールを静的な一覧で
+// 見せ、呼ぶと rtOidcFailure の理由（無ければ再ログインの案内）を返す。
 function rtUsable() {
-  return !IS_OIDC;
+  if (!IS_OIDC) return true;
+  return !!providers.rt.readCached();
 }
 
 // 🔴 N-W5: X-H8 stopped forwarding the BD/RT upstream's response body at all
@@ -850,6 +922,10 @@ function sendTo(up, msg, opts = {}) {
               }
               provider.resetKey();   // apiKey=null / initialized=false / sessionId=null (A-29)
             }
+            // 🔴 0.7.0（W1）: OIDC の RT の 401 は BT の OIDC と同じ方針 — その場で
+            // 再発行しない（access_token が無い）。rtOidcFailure に記録して
+            // 再ログインを案内する（rtGate.noteFailure は通さない）。
+            if (up.id === 'rt' && providerKind.rt === 'oidc') noteRtOidcOutcome({ status: 'failed', code: 'unauthorized' });
             resolve({ status: 401, messages: [], failure: { kind: 'AUTH_REQUIRED', detail: 'login required' } });
             return;
           }
@@ -1040,6 +1116,10 @@ const localTools = createLocalTools({
   // 🔴 keymeta is owned by login-flow.js; logout ⑮ borrows its writer instead
   // of growing a 14th function on the provider面.
   markClearFailed: loginFlow.markClearFailed,
+  // 🔴 0.7.0（新 D-9 ① / N2）: logout は RT の鍵ファイルも消して両 upstream を
+  // resetKey する（RT の keymeta は残す）。auth_status は BT / RT を分けて出す。
+  rtKeyProvider: IS_OIDC ? providers.rt : null,
+  rtStatus,
 });
 
 const handshake = createHandshake({
@@ -1103,7 +1183,7 @@ async function handleToolsList(msg) {
 
   let rtTools = [];
   if (!rtUsable()) {
-    rtTools = fallbackToolsFor('AUTH_MODE_OIDC', 'OIDC mode');
+    rtTools = fallbackToolsFor('RT_OIDC_NO_KEY', 'TradeOS login: no RT key yet');
   } else {
     try {
       const rt = UPSTREAMS.rt;
@@ -1113,10 +1193,10 @@ async function handleToolsList(msg) {
       if (rtReply) {
         rtTools = rtReply.result.tools || [];
       } else {
-        rtTools = fallbackToolsFor(rtRes.failure?.kind, rtRes.failure?.detail);
+        rtTools = fallbackToolsFor(rtFallbackKind(rtRes.failure?.kind), rtRes.failure?.detail);
       }
     } catch (err) {
-      rtTools = fallbackToolsFor(errKind(err), err.message);
+      rtTools = fallbackToolsFor(rtFallbackKind(errKind(err)), err.message);
     }
   }
 
@@ -1126,10 +1206,18 @@ async function handleToolsList(msg) {
   emit({ jsonrpc: '2.0', id: msg.id, result: { ...bdResultBase, tools: merged } });
 }
 
+// 🔴 0.7.0（W1）: in OIDC mode an AUTH_REQUIRED from the RT leg (the key was
+// just cleared by a 401, or never applied) is the same "no RT key yet"
+// situation as rtUsable() === false — keep the tools visible.
+function rtFallbackKind(kind) {
+  return IS_OIDC && kind === 'AUTH_REQUIRED' ? 'RT_OIDC_NO_KEY' : kind;
+}
+
 function fallbackToolsFor(kind, detail) {
-  // 🔴 D-9 ②: AUTH_MODE_OIDC joins the allowlist — the RT tools stay visible so
-  // that calling one explains why real trading needs the legacy setup.
-  if (kind === 'MCP_DENIED' || kind === 'KEY_BAD_TIER' || kind === 'AUTH_MODE_OIDC') {
+  // 🔴 0.7.0（W1）: the allowlist's former OIDC-mode kind is replaced by
+  // RT_OIDC_NO_KEY (OIDC, RT key not obtained yet) — the RT tools stay
+  // visible so that calling one explains why (rtOidcFailure).
+  if (kind === 'MCP_DENIED' || kind === 'KEY_BAD_TIER' || kind === 'RT_OIDC_NO_KEY') {
     // Keep the tools visible so the user can find out why they don't work.
     process.stderr.write(`${LOG} RT refused us [${kind}]: ${detail || ''} — advertising RT tools from the static bundle\n`);
     return RT_TOOLS_FALLBACK;
@@ -1142,28 +1230,43 @@ function fallbackToolsFor(kind, detail) {
 // of its own here; an unanswered id is a conversation that never resumes.
 async function handleRtToolCall(msg) {
   if (!rtUsable()) {
-    emitToolError(msg, 'AUTH_MODE_OIDC', 'OIDC mode: RT upstream disabled (D-9)');
+    emitToolError(msg, 'RT_OIDC_NO_KEY', 'TradeOS login: no RT key yet');
     return;
   }
   const rt = UPSTREAMS.rt;
   try {
     await ensureUpstreamInit(rt);
     const res = await sendTo(rt, msg);
+    // 🔴 §1.5 / D-9: a reply that came back (HTTP 200 — including an
+    // `isError: true` result and a JSON-RPC error) is handed through verbatim.
     const reply = res.messages.find((m) => m && m.id === msg.id);
     if (reply) { emitAll(res.messages); return; }
-    emitToolError(msg, res.failure?.kind, res.failure?.detail);
+    emitToolError(msg, res.failure?.kind, res.failure?.detail, res.failure?.reason);
   } catch (err) {
     emitToolError(msg, errKind(err), err.message);
   }
 }
 
-function emitToolError(msg, kind, detail) {
+// What the user reads when an rt_* call produced no reply of its own.
+// 🔴 W-N2 / X-H8: an upstream HTTP 403 (MCP_DENIED) gets a FIXED text — its
+// body is never forwarded, and a known `code` only ever reaches stderr via
+// `detail`. 403 is a failure of this upstream only: no key deletion, no
+// reissue, BT untouched.
+function rtToolErrorText(kind, reason) {
+  if (IS_OIDC) {
+    if (reason === 'oidc_grace_401') return guidance('aux.grace401Retry', 'mcp');
+    if (kind === 'RT_OIDC_NO_KEY' || kind === 'AUTH_REQUIRED') return rtOidcMessage();
+  }
+  return rtGate.userMessage(kind);
+}
+
+function emitToolError(msg, kind, detail, reason) {
   process.stderr.write(`${LOG} RT tool call failed [${kind || 'TRANSPORT'}]: ${detail || ''}\n`);
   emit({
     jsonrpc: '2.0',
     id: msg.id,
     result: {
-      content: [{ type: 'text', text: rtGate.userMessage(kind) }],
+      content: [{ type: 'text', text: rtToolErrorText(kind, reason) }],
       isError: true,
     },
   });
@@ -1425,6 +1528,15 @@ function buildSetupLoginFlow() {
     canReturnToLegacy,
     hostname: hostname(),
     onDevicePrompt: printDevicePrompt, // 🔴 H6
+    // 🔴 plugin 0.4.0（spec §5 #12 / 新 D-9 / W5）: `--setup`（tty）でも BT の鍵の
+    // 後に同じ試行の中で RT 段を回す。`providers.rt` ではなく `rtOidcProvider`
+    // を直接渡す（`bdOidcProvider` と同じ理由 — 起動時の MODE が legacy でも
+    // この枝は OIDC・R-H66）。tty の「既にログイン済み」判定は BT / RT とも
+    // ファイル基準（login-flow.js の rtReady）。案内文は surface:'tty'（`--setup`）。
+    // `onRtOutcome` は渡さない（rtOidcFailure は MCP サーバー側のプロセス記録で、
+    // `--setup` のプロセスでは読む者がいない）。
+    rtKeyProvider: rtOidcProvider,
+    rtKeymetaFile: OIDC_RT_KEYMETA_FILE,
   });
 }
 
@@ -1439,8 +1551,8 @@ function buildSetupLoginFlow() {
 // the keys in the SAME order as `result.keys`, so the 1-based position in
 // that listing is still a valid index into `result.keys` for the selection
 // below.
-async function printAwaitReplaceAndChoose(setupLoginFlow, result) {
-  process.stdout.write(`${result.message}\n`);
+async function printAwaitReplaceAndChoose(setupLoginFlow, result, { printed = false } = {}) {
+  if (!printed) process.stdout.write(`${result.message}\n`);
   const keys = result.keys || [];
   const choice = await ask('上に表示された順に、1 から始まる番号で選択してください（何も入力せず Enter で中止）: ');
   if (!choice) {
@@ -1503,6 +1615,20 @@ async function runSetupOidc() {
       }
       case 'done': {
         if (result.message) process.stdout.write(`${result.message}\n`);
+        // 🔴 plugin 0.4.0: BT は完了したが RT の鍵が上限（2 本）で AWAIT_REPLACE に
+        // 入った。login-flow は試行を生かしたまま、RT の一覧を done の message に
+        // 添えて返す（`result.rt.keys` がその一覧と同じ順）。tty はこの場で番号を
+        // 選ばせる — 試行はこのプロセスのメモリにしか無く、`--setup` を
+        // 再実行しても続きからは再開できないため。選ばなければ BT だけ完了
+        // （RT は次回の `--setup` / `tradeos_login`）で exit 0。
+        if (result.rt && result.rt.status === 'await_replace' && Array.isArray(result.rt.keys) && result.rt.keys.length) {
+          const ans = await ask('リアルトレードの鍵を置き換えますか？ [y/N]: ');
+          if (isYes(ans)) {
+            result = await printAwaitReplaceAndChoose(setupLoginFlow, { keys: result.rt.keys }, { printed: true });
+            continue;
+          }
+          process.stdout.write('リアルトレードの鍵の置き換えは行いませんでした（バックテストはそのままご利用いただけます）。\n');
+        }
         process.stdout.write(`${g('block.setupDone', 'tty')}\n`);
         process.exit(0);
         return;
@@ -1572,7 +1698,8 @@ if (SETUP_MODE) {
       // AUTH_REQUIRED short-circuits). Anything it does not claim falls through.
       if (await handshake.tryHandle(msg)) {
         // The RT eager start still happens on `notifications/initialized`, even
-        // when we answered it locally (A-19 — in OIDC mode it is a no-op).
+        // when we answered it locally (A-19 — 0.7.0: in OIDC mode only once an RT key
+        // has been obtained, i.e. rtUsable() — W1 ③④).
         if (msg.method === 'notifications/initialized' && rtUsable()) {
           ensureUpstreamInit(UPSTREAMS.rt).catch(() => { /* reported by ensureApiKey */ });
         }
@@ -1658,15 +1785,16 @@ if (SETUP_MODE) {
   // good key was sitting on disk.
 
   UPSTREAMS.bd.apiKey = providers.bd.readCached();
-  if (rtUsable()) {
-    // 🔴 D-9 / W-A10: in OIDC mode the legacy RT key is not even read.
-    UPSTREAMS.rt.apiKey = providers.rt.readCached();
-  }
+  // 🔴 0.7.0（W1 ⑤）: OIDC でも RT のキャッシュを同期で読む — ただし OIDC の
+  // provider が読むのは `oidc-rt-apikey` だけで、legacy の `rt-apikey` は
+  // 読まない（W-A10 の混線防止は維持）。
+  UPSTREAMS.rt.apiKey = providers.rt.readCached();
 
   process.stderr.write(`${LOG} tradeos-mcp-client/${VERSION} mode=${MODE} source=${MODE_SOURCE}`
     + `${IS_OIDC ? ` flow=${OIDC_FLOW}` : ''}\n`);
   process.stderr.write(`${LOG} BD ${UPSTREAMS.bd.mcpUrl}${bdMcpUrlOverride ? ' (TRADEOS_BD_MCP_URL override)' : ''}\n`);
-  process.stderr.write(`${LOG} RT ${rtUsable() ? UPSTREAMS.rt.mcpUrl : 'disabled (TradeOS ログイン利用時はリアルトレードを使いません)'}\n`);
+  process.stderr.write(`${LOG} RT ${UPSTREAMS.rt.mcpUrl}${rtMcpUrlOverride ? ' (TRADEOS_RT_MCP_URL override)' : ''}`
+    + `${IS_OIDC && !rtUsable() ? ' (TradeOS ログイン: RT 鍵は未取得)' : ''}\n`);
 
   (async () => {
     // Warm the BD key at startup so bad credentials surface immediately rather

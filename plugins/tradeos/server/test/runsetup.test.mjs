@@ -51,10 +51,15 @@ const CLEAN_ENV = (() => {
   return e;
 })();
 
-function makeHome({ oidcKey = null } = {}) {
+// 🔴 plugin 0.4.0（新 D-9）: `--setup` も RT 段を回すので、tty の「既にログイン
+// 済み」は BT（`oidc-apikey`）と RT（`oidc-rt-apikey`）の**両方のファイル**が
+// あるときだけ（login-flow.js の rtReady・tty はファイル基準）。READY を前提に
+// するテストは `rtKey` も置く。
+function makeHome({ oidcKey = null, rtKey = null } = {}) {
   const home = mkdtempSync(path.join(tmpdir(), 'tradeos-plugin-setup-'));
   mkdirSync(path.join(home, '.tradeos'), { recursive: true, mode: 0o700 });
   if (oidcKey) writeFileSync(path.join(home, '.tradeos', 'oidc-apikey'), oidcKey, { mode: 0o600 });
+  if (rtKey) writeFileSync(path.join(home, '.tradeos', 'oidc-rt-apikey'), rtKey, { mode: 0o600 });
   return home;
 }
 
@@ -131,7 +136,7 @@ test('P-2 / A-108 / R-H66: default --setup does not prompt for credentials even 
 });
 
 test("P-5: READY + 'N' (declining the retake) exits 0 without touching the network", async () => {
-  const home = makeHome({ oidcKey: 'pre-existing-oidc-key' });
+  const home = makeHome({ oidcKey: 'pre-existing-oidc-key', rtKey: 'pre-existing-oidc-rt-key' });
   const { code, out, err } = await runSetupProcess({ home, stdinLines: ['N'] });
   assert.equal(code, 0, `expected exit 0\nstdout: ${out}\nstderr: ${err}`);
   assert.match(out, /既にログイン済みです/);
@@ -141,7 +146,7 @@ test("P-5: READY + 'N' (declining the retake) exits 0 without touching the netwo
 });
 
 test("READY + 'y' reaches the (2') gate (offered-once protection, R-H86) and 'N' there also exits 0, offline", async () => {
-  const home = makeHome({ oidcKey: 'pre-existing-oidc-key' });
+  const home = makeHome({ oidcKey: 'pre-existing-oidc-key', rtKey: 'pre-existing-oidc-rt-key' });
   // 1st answer 'y' to "取り直しますか"; this call's `confirm:true` is NOT yet
   // "offered" by the gate (R-H86), so `enter()` responds with a fresh
   // confirm_required rather than launching the IdP flow — the 2nd answer 'N'
@@ -150,7 +155,9 @@ test("READY + 'y' reaches the (2') gate (offered-once protection, R-H86) and 'N'
   const { code, out, err } = await runSetupProcess({ home, stdinLines: ['y', 'N'] });
   assert.equal(code, 0, `expected exit 0\nstdout: ${out}\nstderr: ${err}`);
   assert.match(out, /既にログイン済みです/);
-  assert.match(out, /切替後はリアルトレード/, 'the consequences text (block.consequences) must appear verbatim');
+  // 🔴 0.4.0（新 D-9）: 帰結文 ① は「切替後は RT が使えない」から「TradeOS ログインでも RT が使える」へ変わった。
+  assert.match(out, /TradeOS ログインではリアルトレード（`rt_\*`）も利用できます/, 'the consequences text (block.consequences) must appear verbatim');
+  assert.doesNotMatch(out, /切替後はリアルトレード/, 'the 0.3.0 "RT unavailable after switching" wording is retired');
   assert.equal(existsSync(path.join(home, '.tradeos', 'oidc-epoch')), false, 'prepare() must never have run');
 });
 
@@ -445,7 +452,7 @@ test('H7: --setup with a stale cached oidc-apikey reaches AWAIT_REPLACE and comp
   const idp = await startH7DeviceIdp();
   const api = await startH7TradeosApiMock();
   try {
-    const home = makeHome({ oidcKey: 'stale-oidc-apikey-from-a-prior-run' });
+    const home = makeHome({ oidcKey: 'stale-oidc-apikey-from-a-prior-run', rtKey: 'stale-oidc-rt-apikey-from-a-prior-run' });
     const { code, out, err } = await runSetupProcess({
       env: {
         TRADEOS_OIDC_ISSUER: idp.issuer,
@@ -488,6 +495,143 @@ test('H7: --setup with a stale cached oidc-apikey reaches AWAIT_REPLACE and comp
 
     const newKey = readFileSync(path.join(home, '.tradeos', 'oidc-apikey'), 'utf8').trim();
     assert.equal(newKey, 'h7-shiny-new-key', 'the stale cached key must have been replaced with the newly issued one');
+  } finally {
+    await idp.close();
+    await api.close();
+  }
+});
+
+// --- RT stage on `--setup` (plugin 0.4.0 / spec §5 #12 / 新 D-9) -------------
+//
+// 🔴 0.4.0: the tty login now runs the RT stage after the BT key is saved,
+// in the same attempt (login-flow.js runRtStage). These drive the REAL
+// `--setup` process against the local mock IdP + a mock TradeOS API that
+// also serves `/me/rt-apikey`.
+
+const RT_KEY_A = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+const RT_KEY_B = 'ffffffffffffffffffffffffffffffff';
+
+async function startRtTradeosApiMock({ rtKeys = [] } = {}) {
+  const state = { btReissue: [], rtList: 0, rtReissue: [] };
+  return new Promise((resolve, reject) => {
+    const server = createHttpsServer({ key: H6_TLS_KEY, cert: H6_TLS_CERT }, async (req, res) => {
+      const u = new URL(req.url, 'https://127.0.0.1');
+      const body = await readBody(req);
+      let parsed = null;
+      try { parsed = body ? JSON.parse(body) : null; } catch { parsed = null; }
+      if (req.method === 'POST' && u.pathname === '/me/provision-bt') {
+        sendJson(res, 200, { key_id: 'cccccccccccccccccccccccccccccccc' });
+        return;
+      }
+      if (req.method === 'GET' && u.pathname === '/me/bt-apikey') {
+        sendJson(res, 200, []);
+        return;
+      }
+      if (req.method === 'POST' && u.pathname === '/me/bt-apikey') {
+        state.btReissue.push(parsed);
+        sendJson(res, 201, { api_key: 'rt-test-new-bt-key', key_id: 'dddddddddddddddddddddddddddddddd' });
+        return;
+      }
+      if (req.method === 'GET' && u.pathname === '/me/rt-apikey') {
+        state.rtList += 1;
+        sendJson(res, 200, rtKeys.map((k) => ({ key_id: k, label: `rt-${k.slice(0, 4)}`, created_at: new Date().toISOString(), last_used_at: null })));
+        return;
+      }
+      if (req.method === 'POST' && u.pathname === '/me/rt-apikey') {
+        state.rtReissue.push(parsed);
+        sendJson(res, 201, { api_key: 'rt-test-new-rt-key', key_id: (parsed && parsed.key_id) || RT_KEY_A });
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('not found');
+    });
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const port = server.address().port;
+      resolve({ issuer: `https://127.0.0.1:${port}`, state, close: () => new Promise((r) => server.close(() => r())) });
+    });
+  });
+}
+
+function rtSetupEnv(idp, api) {
+  return {
+    TRADEOS_OIDC_ISSUER: idp.issuer,
+    TRADEOS_API_BASE: api.issuer,
+    TRADEOS_OIDC_ALLOW_SELF_SIGNED: 'true',
+    TRADEOS_OIDC_FLOW: 'device',
+  };
+}
+
+test("0.4.0 tty: a BT key alone is NOT 'already logged in' (rtReady is file-based) — 'N' at the gate exits 0, offline", async () => {
+  const home = makeHome({ oidcKey: 'pre-existing-oidc-key' });
+  const { code, out, err } = await runSetupProcess({ home, stdinLines: ['N'] });
+  assert.equal(code, 0, `expected exit 0\nstdout: ${out}\nstderr: ${err}`);
+  assert.doesNotMatch(out, /既にログイン済みです/, 'without oidc-rt-apikey the tty must not short-circuit to ready');
+  assert.match(out, /続行してよければ y、中止する場合は N/);
+  assert.equal(existsSync(path.join(home, '.tradeos', 'oidc-epoch')), false, 'prepare() must never have run');
+});
+
+test('0.4.0 tty: --setup runs the RT stage after BT and saves oidc-rt-apikey (exit 0)', async () => {
+  const idp = await startH7DeviceIdp({ userCode: 'RTCD-0001' });
+  const api = await startRtTradeosApiMock({ rtKeys: [] });
+  try {
+    const home = makeHome();
+    const { code, out, err } = await runSetupProcess({
+      env: rtSetupEnv(idp, api), home, stdinLines: ['y'], feedDelayMs: 400,
+    }, 15_000);
+    assert.equal(code, 0, `expected exit 0\nstdout: ${out}\nstderr: ${err}`);
+    assert.equal(api.state.btReissue.length, 1, 'BT #7b fired once');
+    assert.equal(api.state.rtList, 1, 'RT list fired once (same attempt)');
+    assert.equal(api.state.rtReissue.length, 1, 'RT POST fired once');
+    assert.ok(api.state.rtReissue[0] && api.state.rtReissue[0].label, 'RT POST carries a label (required)');
+    assert.match(out, /リアルトレードの鍵も取得しました/);
+    assert.match(out, /切替が完了しました/);
+    assert.equal(readFileSync(path.join(home, '.tradeos', 'oidc-apikey'), 'utf8').trim(), 'rt-test-new-bt-key');
+    assert.equal(readFileSync(path.join(home, '.tradeos', 'oidc-rt-apikey'), 'utf8').trim(), 'rt-test-new-rt-key');
+    assert.ok(existsSync(path.join(home, '.tradeos', 'oidc-rt-keymeta.json')), 'RT keymeta written next to the RT key');
+    assert.equal(existsSync(path.join(home, '.tradeos', 'rt-apikey')), false, 'the legacy RT cache is never written by the OIDC path');
+    assert.doesNotMatch(out, /tradeos_login を実行/, 'tty guidance never tells the user to call tradeos_login');
+  } finally {
+    await idp.close();
+    await api.close();
+  }
+});
+
+test('0.4.0 tty: RT keys at the cap (2) — BT completes, then the RT list is offered in-process and the chosen key is replaced (y / y / 1, exit 0)', async () => {
+  const idp = await startH7DeviceIdp({ userCode: 'RTCD-0002' });
+  const api = await startRtTradeosApiMock({ rtKeys: [RT_KEY_A, RT_KEY_B] });
+  try {
+    const home = makeHome();
+    const { code, out, err } = await runSetupProcess({
+      env: rtSetupEnv(idp, api), home, stdinLines: ['y', 'y', '1'], feedDelayMs: 400,
+    }, 20_000);
+    assert.equal(code, 0, `expected exit 0\nstdout: ${out}\nstderr: ${err}`);
+    assert.match(out, /リアルトレードの鍵が上限/, 'the RT AWAIT_REPLACE notice is shown');
+    assert.match(out, /リアルトレードの鍵を置き換えますか/);
+    assert.match(out, /選択してください/);
+    assert.equal(api.state.rtReissue.length, 1, 'exactly one RT POST');
+    assert.equal(api.state.rtReissue[0].key_id, RT_KEY_A, 'the CHOSEN RT key (1 -> A) is the one replaced');
+    assert.equal(readFileSync(path.join(home, '.tradeos', 'oidc-rt-apikey'), 'utf8').trim(), 'rt-test-new-rt-key');
+    assert.equal(readFileSync(path.join(home, '.tradeos', 'oidc-apikey'), 'utf8').trim(), 'rt-test-new-bt-key', 'BT stays done');
+  } finally {
+    await idp.close();
+    await api.close();
+  }
+});
+
+test("0.4.0 tty: RT keys at the cap — declining ('N') keeps BT done, writes no RT key, exits 0", async () => {
+  const idp = await startH7DeviceIdp({ userCode: 'RTCD-0003' });
+  const api = await startRtTradeosApiMock({ rtKeys: [RT_KEY_A, RT_KEY_B] });
+  try {
+    const home = makeHome();
+    const { code, out, err } = await runSetupProcess({
+      env: rtSetupEnv(idp, api), home, stdinLines: ['y', 'N'], feedDelayMs: 400,
+    }, 20_000);
+    assert.equal(code, 0, `expected exit 0\nstdout: ${out}\nstderr: ${err}`);
+    assert.match(out, /置き換えは行いませんでした/);
+    assert.equal(api.state.rtReissue.length, 0, 'no RT POST without a choice');
+    assert.equal(existsSync(path.join(home, '.tradeos', 'oidc-rt-apikey')), false);
+    assert.equal(readFileSync(path.join(home, '.tradeos', 'oidc-apikey'), 'utf8').trim(), 'rt-test-new-bt-key');
   } finally {
     await idp.close();
     await api.close();

@@ -122,6 +122,10 @@ export function createLocalTools(ctx) {
     // login-flow.js なので、そのヘルパを index.js が注入する（provider の 13
     // 関数面は変えない・§2.8 / §3.1）。
     markClearFailed = null,
+    // 🔴 0.7.0（新 D-9）: OIDC の RT provider（`oidc-rt-apikey` / `oidc-rt-keymeta.json`）
+    // と RT 失敗の別記録（index.js の rtOidcFailure）。legacy / plugin では null。
+    rtKeyProvider = null,
+    rtStatus = null,
   } = ctx || {};
 
   function writeClearFailedMark() {
@@ -153,14 +157,15 @@ export function createLocalTools(ctx) {
       if (cur != null) {
         const snap = tokenStore.getSnapshot(cur);
         if (snap != null && tokenStore.remaining(cur) > 0) {
-          awaitReplace = { remainingMs: tokenStore.remaining(cur) };
+          // 0.7.0: an AWAIT_REPLACE for the RT key leaves BT READY.
+          awaitReplace = { remainingMs: tokenStore.remaining(cur), rt: cur.replacePurpose === 'rt' };
         }
       }
     } catch {
       awaitReplace = null;
     }
 
-    if (awaitReplace) {
+    if (awaitReplace && !awaitReplace.rt) {
       lines.push(`login_state=AWAIT_REPLACE remaining_s=${Math.max(0, Math.round(awaitReplace.remainingMs / 1000))}`);
     } else {
       const hasKey = (() => {
@@ -231,6 +236,33 @@ export function createLocalTools(ctx) {
       lines.push(`bd_mcp_url_override.host=${envInfo.bdMcpUrlOverride.host}`);
     }
 
+    // 🔴 0.7.0（新 D-9）: RT の連携状態を BT と分けて出す（鍵キャッシュの有無・
+    // keymeta の key_id と発行時刻・直近の RT の失敗）。口座番号は出さない。
+    if (rtKeyProvider) {
+      if (awaitReplace && awaitReplace.rt) {
+        lines.push(`rt_login_state=AWAIT_REPLACE remaining_s=${Math.max(0, Math.round(awaitReplace.remainingMs / 1000))}`);
+      }
+      const rtCache = (() => {
+        try { return !!rtKeyProvider.readCached(); } catch { return false; }
+      })();
+      lines.push(`rt_key_cache=${rtCache ? 'present' : 'absent'}`);
+      let rtKm = null;
+      try { rtKm = rtKeyProvider.readKeymeta ? rtKeyProvider.readKeymeta() : null; } catch { rtKm = null; }
+      if (rtKm) {
+        lines.push(`rt_keymeta.key_id=${disp(rtKm.key_id)} rt_keymeta.issued_at=${disp(rtKm.issued_at)}`);
+      } else {
+        lines.push('rt_keymeta=none');
+      }
+      let rtFail = null;
+      try { rtFail = rtStatus && typeof rtStatus.get === 'function' ? rtStatus.get() : null; } catch { rtFail = null; }
+      if (rtFail) {
+        lines.push(`rt_last_failure=${g(guidance, 'aux.rt', 'mcp', { code: rtFail.code, retryAfterSec: rtFail.retryAfterSec })}`);
+      }
+    }
+    if (envInfo.rtMcpUrlOverride) {
+      lines.push(`rt_mcp_url_override.host=${envInfo.rtMcpUrlOverride.host}`);
+    }
+
     return { kind: 'status', message: lines.join('\n') };
   }
 
@@ -267,6 +299,24 @@ export function createLocalTools(ctx) {
     }
     try { keyProvider.resetKey(); } catch { /* best-effort */ }
 
+    // 🔴 0.7.0（新 D-9 ① / レビュー R1 H3・R2 N2）: RT 鍵は資金が動く鍵なので
+    // logout は RT の鍵ファイルも消し、RT upstream も resetKey する。🔴 RT の
+    // keymeta（oidc-rt-keymeta.json）は消さない — 次回ログインの (B) で自分の
+    // 旧 RT 鍵を rotate する手掛かり（消すと毎回新規発行になり旧鍵が enabled の
+    // まま残る）。
+    let rtClearFailed = false;
+    if (rtKeyProvider) {
+      let rtClear = null;
+      try {
+        rtClear = rtKeyProvider.clear();
+      } catch {
+        rtClear = { ok: false, blanked: false };
+      }
+      try { rtKeyProvider.resetKey(); } catch { /* best-effort */ }
+      if (rtClear && rtClear.ok === false && rtClear.blanked === false) rtClearFailed = true;
+      try { if (rtStatus && typeof rtStatus.clear === 'function') rtStatus.clear(); } catch { /* best-effort */ }
+    }
+
     const parts = [];
     let clearFailed = false;
     if (clearResult && clearResult.ok === false) {
@@ -278,6 +328,11 @@ export function createLocalTools(ctx) {
           writeClearFailedMark();
         } catch { /* best-effort */ }
       }
+    }
+
+    if (rtClearFailed) {
+      clearFailed = true;
+      parts.push(g(guidance, 'aux.rt', 'mcp', { code: 'clear_failed' }));
     }
 
     if (!inv || inv.ok === false) {

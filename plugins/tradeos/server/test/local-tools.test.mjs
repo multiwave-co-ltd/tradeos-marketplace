@@ -414,3 +414,66 @@ test('handle() returns null for a tool name it does not own, so the caller can f
   const res = await handle({ id: 1, params: { name: 'some_bd_tool', arguments: {} } });
   assert.equal(res, null);
 });
+
+// ---------------------------------------------------------------------------
+// 0.7.0 — RT (新 D-9 ① / ④ / R2 N2) with the REAL OIDC providers on temp files
+// ---------------------------------------------------------------------------
+describe('0.7.0 RT', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { createOidcProvider } = await import('../key-providers.js');
+
+  function rtSetup() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tradeos-local-rt-'));
+    const upBd = { apiKey: 'bt-key', initialized: true, sessionId: 's-bd' };
+    const upRt = { apiKey: 'rt-key', initialized: true, sessionId: 's-rt' };
+    fs.writeFileSync(path.join(dir, 'oidc-apikey'), 'bt-key');
+    fs.writeFileSync(path.join(dir, 'oidc-rt-apikey'), 'rt-key');
+    fs.writeFileSync(path.join(dir, 'oidc-keymeta.json'), JSON.stringify({ key_id: 'a'.repeat(32), email: 'u@example.com' }));
+    fs.writeFileSync(path.join(dir, 'oidc-rt-keymeta.json'), JSON.stringify({ key_id: 'd'.repeat(32), issued_at: 1234 }));
+    const mk = (id, up, cache, meta) => createOidcProvider({
+      id, up, cacheFile: path.join(dir, cache), keymetaFile: path.join(dir, meta), gateFile: path.join(dir, 'oidc-gate.json'),
+    });
+    let rtFailure = { code: 'not_linked', at: 1 };
+    const rtStatus = { get: () => rtFailure, clear: () => { rtFailure = null; } };
+    const tools = createLocalTools({
+      loginFlow: { enter: async () => ({}) },
+      tokenStore: makeTokenStore(),
+      keyProvider: mk('bd', upBd, 'oidc-apikey', 'oidc-keymeta.json'),
+      rtKeyProvider: mk('rt', upRt, 'oidc-rt-apikey', 'oidc-rt-keymeta.json'),
+      rtStatus,
+      guidance: realGuidance,
+      envInfo: { mode: 'oidc', modeSource: 'oidc-cache' },
+    });
+    return { dir, upBd, upRt, tools, rtStatus };
+  }
+
+  test('logout deletes BOTH key files, resets BOTH upstreams, and keeps the RT keymeta (N2)', async () => {
+    const s = rtSetup();
+    const res = await s.tools.handleLogout();
+    assert.equal(res.kind, 'done');
+    assert.equal(fs.existsSync(path.join(s.dir, 'oidc-apikey')), false);
+    assert.equal(fs.existsSync(path.join(s.dir, 'oidc-rt-apikey')), false, 'the RT key (moves money) is deleted');
+    assert.equal(fs.existsSync(path.join(s.dir, 'oidc-rt-keymeta.json')), true, 'RT keymeta is kept for the next (B) rotate');
+    assert.equal(fs.existsSync(path.join(s.dir, 'oidc-keymeta.json')), true);
+    assert.deepEqual([s.upBd.apiKey, s.upBd.initialized, s.upBd.sessionId], [null, false, null]);
+    assert.deepEqual([s.upRt.apiKey, s.upRt.initialized, s.upRt.sessionId], [null, false, null]);
+    assert.equal(s.rtStatus.get(), null, 'the RT failure record is reset so RT tools read as "log in again"');
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  });
+
+  test('auth_status shows the RT link state separately from BT (cache / keymeta / last failure), no account numbers', async () => {
+    const s = rtSetup();
+    const res = await s.tools.handleAuthStatus();
+    assert.match(res.message, /^key_cache=present$/m);
+    assert.match(res.message, /^rt_key_cache=present$/m);
+    assert.match(res.message, new RegExp(`rt_keymeta.key_id=${'d'.repeat(32)} rt_keymeta.issued_at=1234`));
+    assert.match(res.message, /rt_last_failure=.*アプリ一覧から RT を連携してください/);
+    await s.tools.handleLogout();
+    const after = await s.tools.handleAuthStatus();
+    assert.match(after.message, /^rt_key_cache=absent$/m);
+    assert.doesNotMatch(after.message, /rt_last_failure/);
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  });
+});

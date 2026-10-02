@@ -93,9 +93,34 @@ test('block.consequences ③ vs ③\' depends on canReturnToLegacy', () => {
   assert.match(withoutReturn, /Claude Desktop/);
 });
 
-test('block.consequences always includes the ① rt_* unavailability clause', () => {
-  const text = guidance('block.consequences', 'mcp', { canReturnToLegacy: true });
-  assert.match(text, /rt_\*/);
+// 🔴 0.7.0（新 D-9）: ① は「rt_* が使えない」から「rt_* も使える」へ差し替え。
+test('block.consequences always includes the ① rt_* clause (0.7.0: RT is available with TradeOS login)', () => {
+  for (const canReturnToLegacy of [true, false]) {
+    const text = guidance('block.consequences', 'mcp', { canReturnToLegacy });
+    assert.match(text, /rt_\*/);
+    assert.match(text, /リアルトレード（`rt_\*`）も利用できます/);
+    assert.doesNotMatch(text, /従来方式でのみ利用可/, 'the 0.6.0 wording is retired');
+  }
+});
+
+test('aux.rt: each §1.5 code has its own wording; entitlement_inactive is not the stale-client / auth text', () => {
+  const m = (code, extra = {}) => guidance('aux.rt', 'mcp', { code, ...extra });
+  assert.match(m(null), /`tradeos_login` を実行すると RT の鍵を取得します/);
+  assert.match(m('not_linked'), /アプリ一覧から RT を連携してください/);
+  assert.match(m('backend_not_linkable'), /まだ準備中/);
+  assert.doesNotMatch(m('backend_not_linkable'), /tradeos_login/, '503 must not push a re-login');
+  assert.match(m('entitlement_inactive'), /ご契約が有効でないため、リアルトレードの鍵を発行できません/);
+  assert.doesNotMatch(m('entitlement_inactive'), /クライアントの更新/);
+  assert.doesNotMatch(m('entitlement_inactive'), /対応プラン/);
+  assert.match(m('rekeying'), /差し替え手続き中/);
+  assert.match(m('account_disabled'), /口座の切り替え/);
+  assert.match(m('rate_limited', { retryAfterSec: 600 }), /約10分後/);
+  assert.match(m('rate_limited'), /しばらくしてから/);
+  assert.match(m('key_state_changed'), /鍵の状態が変わりました/);
+  for (const code of ['not_linked', 'entitlement_inactive', 'rate_limited', 'unauthorized']) {
+    assert.doesNotMatch(m(code), new RegExp(code), `the internal code ${code} does not leak into its own text`);
+  }
+  assert.equal(GUIDANCE_KEYS.length, 32, 'aux.rt is not a counted key');
 });
 
 test('block.consequences identity-named variant substitutes expected/seen', () => {
