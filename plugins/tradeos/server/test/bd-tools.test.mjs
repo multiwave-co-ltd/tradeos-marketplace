@@ -15,8 +15,8 @@ import {
   BD_SNAPSHOT_META,
 } from '../bd-tools.js';
 
-test('BD_TOOLS_FALLBACK has exactly 44 entries', () => {
-  assert.equal(BD_TOOLS_FALLBACK.length, 44);
+test('BD_TOOLS_FALLBACK has exactly 45 entries', () => {
+  assert.equal(BD_TOOLS_FALLBACK.length, 45);
 });
 
 test('every BD_TOOLS_FALLBACK entry is a structurally complete MCP Tool object', () => {

@@ -23,11 +23,11 @@
 //
 // Provenance: LIVE capture (initialize + tools/list, read-only) from
 //   https://bd01.atrasweb.com/atras.product.atrasbtmcp/mcp
-// at 2026-09-15T11:56:31Z. `BD_PROTOCOL_VERSION` / `BD_CAPABILITIES_FALLBACK` /
+// at 2026-10-07T00:40:04Z. `BD_PROTOCOL_VERSION` / `BD_CAPABILITIES_FALLBACK` /
 // `BD_SNAPSHOT_META` below come from that same `initialize` response, so they
 // are measured rather than assumed.
 
-export const BD_TOOL_COUNT = 44;
+export const BD_TOOL_COUNT = 45;
 
 export const BD_TOOLS_FALLBACK = [
   {
@@ -36,25 +36,25 @@ export const BD_TOOLS_FALLBACK = [
     "inputSchema": {
       "type": "object",
       "properties": {
-        "sid": {
-          "type": "string",
-          "description": "Strategy ID (or 'ALL' for entire basket)"
-        },
-        "overwrite": {
-          "type": "boolean",
-          "description": "Overwrite existing results (default: true)"
-        },
-        "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID"
-        },
         "end_date": {
-          "type": "string",
-          "description": "Backtest end date (yyyyMMdd). Optional: falls back to the basket's own enddate."
+          "description": "Backtest end date (yyyyMMdd). Optional: falls back to the basket's own enddate.",
+          "type": "string"
         },
         "start_date": {
-          "type": "string",
-          "description": "Backtest start date (yyyyMMdd). Optional: falls back to the basket's own startdate."
+          "description": "Backtest start date (yyyyMMdd). Optional: falls back to the basket's own startdate.",
+          "type": "string"
+        },
+        "sid": {
+          "description": "Strategy ID (or 'ALL' for entire basket)",
+          "type": "string"
+        },
+        "overwrite": {
+          "description": "Overwrite existing results (default: true)",
+          "type": "boolean"
+        },
+        "sbid": {
+          "description": "Strategy basket ID",
+          "type": "string"
         }
       },
       "required": [
@@ -69,25 +69,25 @@ export const BD_TOOLS_FALLBACK = [
     "inputSchema": {
       "type": "object",
       "properties": {
-        "sid": {
-          "type": "string",
-          "description": "Strategy ID (or 'ALL' for entire basket)"
-        },
-        "overwrite": {
-          "type": "boolean",
-          "description": "Overwrite existing results (default: true)"
-        },
-        "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID"
-        },
         "end_date": {
-          "type": "string",
-          "description": "Backtest end date (yyyyMMdd). Optional: falls back to the basket's own enddate."
+          "description": "Backtest end date (yyyyMMdd). Optional: falls back to the basket's own enddate.",
+          "type": "string"
         },
         "start_date": {
-          "type": "string",
-          "description": "Backtest start date (yyyyMMdd). Optional: falls back to the basket's own startdate."
+          "description": "Backtest start date (yyyyMMdd). Optional: falls back to the basket's own startdate.",
+          "type": "string"
+        },
+        "sid": {
+          "description": "Strategy ID (or 'ALL' for entire basket)",
+          "type": "string"
+        },
+        "overwrite": {
+          "description": "Overwrite existing results (default: true)",
+          "type": "boolean"
+        },
+        "sbid": {
+          "description": "Strategy basket ID",
+          "type": "string"
         }
       },
       "required": [
@@ -103,8 +103,8 @@ export const BD_TOOLS_FALLBACK = [
       "type": "object",
       "properties": {
         "bttaskid": {
-          "type": "string",
-          "description": "Backtest task ID"
+          "description": "Backtest task ID",
+          "type": "string"
         }
       },
       "required": [
@@ -119,12 +119,12 @@ export const BD_TOOLS_FALLBACK = [
       "type": "object",
       "properties": {
         "sid": {
-          "type": "string",
-          "description": "Strategy ID"
+          "description": "Strategy ID",
+          "type": "string"
         },
         "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID"
+          "description": "Strategy basket ID",
+          "type": "string"
         }
       },
       "required": [
@@ -149,8 +149,8 @@ export const BD_TOOLS_FALLBACK = [
       "type": "object",
       "properties": {
         "bttaskid": {
-          "type": "string",
-          "description": "Backtest task ID to stop"
+          "description": "Backtest task ID to stop",
+          "type": "string"
         }
       },
       "required": [
@@ -165,8 +165,8 @@ export const BD_TOOLS_FALLBACK = [
       "type": "object",
       "properties": {
         "bttaskid": {
-          "type": "string",
-          "description": "Backtest task ID to cancel. Must still be queued (WAITING) — a task that has already started cannot be cancelled, use stop_backtest instead."
+          "description": "Backtest task ID to cancel. Must still be queued (WAITING) — a task that has already started cannot be cancelled, use stop_backtest instead.",
+          "type": "string"
         }
       },
       "required": [
@@ -181,12 +181,12 @@ export const BD_TOOLS_FALLBACK = [
       "type": "object",
       "properties": {
         "sid": {
-          "type": "string",
-          "description": "Strategy ID (default: 'ALL' for basket-level aggregate)"
+          "description": "Strategy ID (default: 'ALL' for basket-level aggregate)",
+          "type": "string"
         },
         "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID"
+          "description": "Strategy basket ID",
+          "type": "string"
         }
       },
       "required": [
@@ -201,12 +201,12 @@ export const BD_TOOLS_FALLBACK = [
       "type": "object",
       "properties": {
         "sid": {
-          "type": "string",
-          "description": "Strategy ID (default: 'ALL' for basket-level aggregate)"
+          "description": "Strategy ID (default: 'ALL' for basket-level aggregate)",
+          "type": "string"
         },
         "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID"
+          "description": "Strategy basket ID",
+          "type": "string"
         }
       },
       "required": [
@@ -221,12 +221,12 @@ export const BD_TOOLS_FALLBACK = [
       "type": "object",
       "properties": {
         "sid": {
-          "type": "string",
-          "description": "Strategy ID (default: 'ALL' for basket-level aggregate)"
+          "description": "Strategy ID (default: 'ALL' for basket-level aggregate)",
+          "type": "string"
         },
         "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID"
+          "description": "Strategy basket ID",
+          "type": "string"
         }
       },
       "required": [
@@ -250,8 +250,8 @@ export const BD_TOOLS_FALLBACK = [
       "type": "object",
       "properties": {
         "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID"
+          "description": "Strategy basket ID",
+          "type": "string"
         }
       },
       "required": [
@@ -275,12 +275,12 @@ export const BD_TOOLS_FALLBACK = [
       "type": "object",
       "properties": {
         "sid": {
-          "type": "string",
-          "description": "Strategy ID"
+          "description": "Strategy ID",
+          "type": "string"
         },
         "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID"
+          "description": "Strategy basket ID",
+          "type": "string"
         }
       },
       "required": [
@@ -296,8 +296,8 @@ export const BD_TOOLS_FALLBACK = [
       "type": "object",
       "properties": {
         "strategy_xml": {
-          "type": "string",
-          "description": "Strategy XML content to validate"
+          "description": "Strategy XML content to validate",
+          "type": "string"
         }
       },
       "required": [
@@ -311,17 +311,17 @@ export const BD_TOOLS_FALLBACK = [
     "inputSchema": {
       "type": "object",
       "properties": {
-        "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID"
-        },
         "sid": {
-          "type": "string",
-          "description": "Strategy ID (optional, default: ALL)"
+          "description": "Strategy ID (optional, default: ALL)",
+          "type": "string"
         },
         "sections": {
-          "type": "string",
-          "description": "Comma-separated sections to include: summary, daily, monthly, yearly (default: summary,monthly). Use 'all' for all sections."
+          "description": "Comma-separated sections (or an array of them) to include: summary, daily, monthly, yearly (default: summary,monthly). Use 'all' for all sections. Individual trade records are not a section here; use get_bt_trades.",
+          "type": "string"
+        },
+        "sbid": {
+          "description": "Strategy basket ID",
+          "type": "string"
         }
       },
       "required": [
@@ -337,21 +337,21 @@ export const BD_TOOLS_FALLBACK = [
       "properties": {
         "targets": {
           "items": {
-            "properties": {
-              "sid": {
-                "type": "string",
-                "description": "Strategy ID"
-              },
-              "sbid": {
-                "type": "string",
-                "description": "Strategy basket ID"
-              }
-            },
             "required": [
               "sbid",
               "sid"
             ],
-            "type": "object"
+            "type": "object",
+            "properties": {
+              "sid": {
+                "description": "Strategy ID",
+                "type": "string"
+              },
+              "sbid": {
+                "description": "Strategy basket ID",
+                "type": "string"
+              }
+            }
           },
           "description": "Array of {sbid, sid} objects to compare (max 10)",
           "type": "array"
@@ -368,21 +368,21 @@ export const BD_TOOLS_FALLBACK = [
     "inputSchema": {
       "type": "object",
       "properties": {
-        "xml": {
-          "type": "string",
-          "description": "Full strategy XML content (.stg file). Alias for 'strategy_xml' (back-compat)."
-        },
-        "sid": {
-          "type": "string",
-          "description": "Strategy ID"
-        },
         "strategy_xml": {
-          "type": "string",
-          "description": "Full strategy XML content (.stg file). Preferred name; 'xml' is accepted as an alias."
+          "description": "Full strategy XML content (.stg file). Preferred name; 'xml' is accepted as an alias.",
+          "type": "string"
         },
         "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID"
+          "description": "Strategy basket ID",
+          "type": "string"
+        },
+        "xml": {
+          "description": "Full strategy XML content (.stg file). Alias for 'strategy_xml' (back-compat).",
+          "type": "string"
+        },
+        "sid": {
+          "description": "Strategy ID",
+          "type": "string"
         }
       },
       "required": [
@@ -397,21 +397,21 @@ export const BD_TOOLS_FALLBACK = [
     "inputSchema": {
       "type": "object",
       "properties": {
-        "xml": {
-          "type": "string",
-          "description": "Full strategy XML content (.stg file). Alias for 'strategy_xml' (back-compat)."
-        },
-        "sid": {
-          "type": "string",
-          "description": "Strategy ID"
-        },
         "strategy_xml": {
-          "type": "string",
-          "description": "Full strategy XML content (.stg file). Preferred name; 'xml' is accepted as an alias."
+          "description": "Full strategy XML content (.stg file). Preferred name; 'xml' is accepted as an alias.",
+          "type": "string"
         },
         "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID"
+          "description": "Strategy basket ID",
+          "type": "string"
+        },
+        "xml": {
+          "description": "Full strategy XML content (.stg file). Alias for 'strategy_xml' (back-compat).",
+          "type": "string"
+        },
+        "sid": {
+          "description": "Strategy ID",
+          "type": "string"
         }
       },
       "required": [
@@ -426,57 +426,57 @@ export const BD_TOOLS_FALLBACK = [
     "inputSchema": {
       "type": "object",
       "properties": {
-        "start_date": {
-          "type": "string",
-          "description": "Backtest start date (yyyyMMdd)"
-        },
-        "minMaintenanceFundsRatio": {
-          "type": "number",
-          "description": "Maintenance funds ratio (%) for a newly created basket. Recommended/default 0. Ignored when updating an existing strategy."
-        },
-        "initial_capital": {
-          "type": "number",
-          "description": "Initial fund for a newly created basket+strategy (yen). Default 10,000,000. Ignored when updating an existing strategy."
-        },
-        "allowDuplicateTrade": {
-          "type": "boolean",
-          "description": "Allow duplicate trades for a newly created basket. Recommended/default true. Ignored when updating an existing strategy."
-        },
-        "leverage": {
-          "type": "number",
-          "description": "Leverage factor for a newly created basket. Recommended/default 3. Ignored when updating an existing strategy."
-        },
-        "compoundInterestMethod": {
-          "type": "string",
-          "description": "Compound interest method for a newly created basket (NONE/NONE_SUBTRACT/DAILY/WEEKLY/MONTHLY/YEARLY). Recommended/default NONE. Ignored when updating an existing strategy."
-        },
-        "sid": {
-          "type": "string",
-          "description": "Strategy ID. Optional: if omitted, extracted from the <sId> element in the XML."
-        },
-        "strictFillPrice": {
-          "type": "boolean",
-          "description": "Strict fill price for a newly created basket. Recommended/default true. Ignored when updating an existing strategy."
-        },
         "end_date": {
-          "type": "string",
-          "description": "Backtest end date (yyyyMMdd)"
+          "description": "Backtest end date (yyyyMMdd)",
+          "type": "string"
         },
         "xml": {
-          "type": "string",
-          "description": "Full strategy XML content (.stg file). Alias for 'strategy_xml' (back-compat with older MCP clients)."
+          "description": "Full strategy XML content (.stg file). Alias for 'strategy_xml' (back-compat with older MCP clients).",
+          "type": "string"
         },
         "register_to_library": {
-          "type": "boolean",
-          "description": "Also register/update this strategy XML in the account's Strategy List library (an independent copy from the basket-member strategy — DEC-D). Default true."
+          "description": "Also register/update this strategy XML in the account's Strategy List library (an independent copy from the basket-member strategy — DEC-D). Default true.",
+          "type": "boolean"
         },
         "strategy_xml": {
-          "type": "string",
-          "description": "Full strategy XML content (.stg file). Preferred name; 'xml' is accepted as an alias."
+          "description": "Full strategy XML content (.stg file). Preferred name; 'xml' is accepted as an alias.",
+          "type": "string"
         },
         "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID. Optional: if omitted, auto-generated as {sId}_SB from the XML."
+          "description": "Strategy basket ID. Optional: if omitted, auto-generated as {sId}_SB from the XML.",
+          "type": "string"
+        },
+        "start_date": {
+          "description": "Backtest start date (yyyyMMdd)",
+          "type": "string"
+        },
+        "minMaintenanceFundsRatio": {
+          "description": "Maintenance funds ratio (%) for a newly created basket. Recommended/default 0. Ignored when updating an existing strategy.",
+          "type": "number"
+        },
+        "initial_capital": {
+          "description": "Initial fund for a newly created basket+strategy (yen). Default 10,000,000. Ignored when updating an existing strategy.",
+          "type": "number"
+        },
+        "allowDuplicateTrade": {
+          "description": "Allow duplicate trades for a newly created basket. Recommended/default true. Ignored when updating an existing strategy.",
+          "type": "boolean"
+        },
+        "leverage": {
+          "description": "Leverage factor for a newly created basket. Recommended/default 3. Ignored when updating an existing strategy.",
+          "type": "number"
+        },
+        "compoundInterestMethod": {
+          "description": "Compound interest method for a newly created basket (NONE/NONE_SUBTRACT/DAILY/WEEKLY/MONTHLY/YEARLY). Recommended/default NONE. Ignored when updating an existing strategy.",
+          "type": "string"
+        },
+        "sid": {
+          "description": "Strategy ID. Optional: if omitted, extracted from the <sId> element in the XML.",
+          "type": "string"
+        },
+        "strictFillPrice": {
+          "description": "Strict fill price for a newly created basket. Recommended/default true. Ignored when updating an existing strategy.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -491,57 +491,57 @@ export const BD_TOOLS_FALLBACK = [
     "inputSchema": {
       "type": "object",
       "properties": {
-        "start_date": {
-          "type": "string",
-          "description": "Backtest start date (yyyyMMdd)"
-        },
-        "minMaintenanceFundsRatio": {
-          "type": "number",
-          "description": "Maintenance funds ratio (%) for a newly created basket. Recommended/default 0. Ignored when updating an existing strategy."
-        },
-        "initial_capital": {
-          "type": "number",
-          "description": "Initial fund for a newly created basket+strategy (yen). Default 10,000,000. Ignored when updating an existing strategy."
-        },
-        "allowDuplicateTrade": {
-          "type": "boolean",
-          "description": "Allow duplicate trades for a newly created basket. Recommended/default true. Ignored when updating an existing strategy."
-        },
-        "leverage": {
-          "type": "number",
-          "description": "Leverage factor for a newly created basket. Recommended/default 3. Ignored when updating an existing strategy."
-        },
-        "compoundInterestMethod": {
-          "type": "string",
-          "description": "Compound interest method for a newly created basket (NONE/NONE_SUBTRACT/DAILY/WEEKLY/MONTHLY/YEARLY). Recommended/default NONE. Ignored when updating an existing strategy."
-        },
-        "sid": {
-          "type": "string",
-          "description": "Strategy ID. Optional: if omitted, extracted from the <sId> element in the XML."
-        },
-        "strictFillPrice": {
-          "type": "boolean",
-          "description": "Strict fill price for a newly created basket. Recommended/default true. Ignored when updating an existing strategy."
-        },
         "end_date": {
-          "type": "string",
-          "description": "Backtest end date (yyyyMMdd)"
+          "description": "Backtest end date (yyyyMMdd)",
+          "type": "string"
         },
         "xml": {
-          "type": "string",
-          "description": "Full strategy XML content (.stg file). Alias for 'strategy_xml' (back-compat with older MCP clients)."
+          "description": "Full strategy XML content (.stg file). Alias for 'strategy_xml' (back-compat with older MCP clients).",
+          "type": "string"
         },
         "register_to_library": {
-          "type": "boolean",
-          "description": "Also register/update this strategy XML in the account's Strategy List library (an independent copy from the basket-member strategy — DEC-D). Default true."
+          "description": "Also register/update this strategy XML in the account's Strategy List library (an independent copy from the basket-member strategy — DEC-D). Default true.",
+          "type": "boolean"
         },
         "strategy_xml": {
-          "type": "string",
-          "description": "Full strategy XML content (.stg file). Preferred name; 'xml' is accepted as an alias."
+          "description": "Full strategy XML content (.stg file). Preferred name; 'xml' is accepted as an alias.",
+          "type": "string"
         },
         "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID. Optional: if omitted, auto-generated as {sId}_SB from the XML."
+          "description": "Strategy basket ID. Optional: if omitted, auto-generated as {sId}_SB from the XML.",
+          "type": "string"
+        },
+        "start_date": {
+          "description": "Backtest start date (yyyyMMdd)",
+          "type": "string"
+        },
+        "minMaintenanceFundsRatio": {
+          "description": "Maintenance funds ratio (%) for a newly created basket. Recommended/default 0. Ignored when updating an existing strategy.",
+          "type": "number"
+        },
+        "initial_capital": {
+          "description": "Initial fund for a newly created basket+strategy (yen). Default 10,000,000. Ignored when updating an existing strategy.",
+          "type": "number"
+        },
+        "allowDuplicateTrade": {
+          "description": "Allow duplicate trades for a newly created basket. Recommended/default true. Ignored when updating an existing strategy.",
+          "type": "boolean"
+        },
+        "leverage": {
+          "description": "Leverage factor for a newly created basket. Recommended/default 3. Ignored when updating an existing strategy.",
+          "type": "number"
+        },
+        "compoundInterestMethod": {
+          "description": "Compound interest method for a newly created basket (NONE/NONE_SUBTRACT/DAILY/WEEKLY/MONTHLY/YEARLY). Recommended/default NONE. Ignored when updating an existing strategy.",
+          "type": "string"
+        },
+        "sid": {
+          "description": "Strategy ID. Optional: if omitted, extracted from the <sId> element in the XML.",
+          "type": "string"
+        },
+        "strictFillPrice": {
+          "description": "Strict fill price for a newly created basket. Recommended/default true. Ignored when updating an existing strategy.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -552,21 +552,25 @@ export const BD_TOOLS_FALLBACK = [
   },
   {
     "name": "get_bt_trades",
-    "description": "Get individual trade records (close fills) of a completed backtest, including symbol, side, price, quantity, P&L, and fill reason. Records are sorted by date descending (newest first).",
+    "description": "Get individual trade records (close fills) of a completed backtest, including symbol, side, price, quantity, P&L, and fill reason. Records are sorted by date descending (newest date first; order within a date is fixed but not by time). Returns at most 500 records per call; use offset to page through the rest. Each page shows a result identifier; if it changes between pages, the backtest was re-run and paging must restart from offset=0.",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID"
-        },
         "limit": {
-          "type": "integer",
-          "description": "Maximum number of trade records to return (default: 200, max: 500)"
+          "description": "Maximum number of trade records to return (default: 200, max: 500)",
+          "type": "integer"
+        },
+        "sbid": {
+          "description": "Strategy basket ID",
+          "type": "string"
         },
         "sid": {
-          "type": "string",
-          "description": "Strategy ID (default: 'ALL' for basket-level aggregate)"
+          "description": "Strategy ID (default: 'ALL' for basket-level aggregate)",
+          "type": "string"
+        },
+        "offset": {
+          "description": "Number of newest records to skip (default: 0). To read all records, repeat with the offset shown at the end of each page until no continuation is shown.",
+          "type": "integer"
         }
       },
       "required": [
@@ -580,9 +584,17 @@ export const BD_TOOLS_FALLBACK = [
     "inputSchema": {
       "type": "object",
       "properties": {
+        "sbid": {
+          "description": "Strategy basket ID",
+          "type": "string"
+        },
+        "enabled": {
+          "description": "Target enabled state to apply (true=on, false=off)",
+          "type": "boolean"
+        },
         "sid": {
-          "type": "string",
-          "description": "Single strategy ID to toggle. Mutually exclusive with 'sids'."
+          "description": "Single strategy ID to toggle. Mutually exclusive with 'sids'.",
+          "type": "string"
         },
         "sids": {
           "items": {
@@ -590,14 +602,6 @@ export const BD_TOOLS_FALLBACK = [
           },
           "description": "Multiple strategy IDs (within the same basket) to toggle together. Mutually exclusive with 'sid'.",
           "type": "array"
-        },
-        "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID"
-        },
-        "enabled": {
-          "type": "boolean",
-          "description": "Target enabled state to apply (true=on, false=off)"
         }
       },
       "required": [
@@ -612,29 +616,29 @@ export const BD_TOOLS_FALLBACK = [
     "inputSchema": {
       "type": "object",
       "properties": {
-        "strategy_xml": {
-          "type": "string",
-          "description": "Full strategy XML content (.stg file)"
-        },
-        "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID (must already exist)"
-        },
-        "initial_capital": {
-          "type": "number",
-          "description": "Initial money_strategy fund for this strategy (yen, default 0 = no funds; a strategy with 0 funds will not trade in BT). NOT applicable to an allocMethod=AUTO_MAX basket — AUTO_MAX derives per-strategy funds from the basket total and never reads money_strategy, so passing a value there is rejected rather than silently ignored; fund the basket itself instead."
-        },
         "allocation_pct": {
-          "type": "number",
-          "description": "assetAllocRatio to write into the basket .stgb XML for this strategy (0-100, default 100). For an allocMethod=RATIO basket the ratios must sum to ~100, so adding to a basket that is already at 100 is rejected unless you also pass rebalance=\"proportional\". Ignored for FIXED/AUTO_MAX baskets, where the value is a per-strategy cap, not a share."
+          "description": "assetAllocRatio to write into the basket .stgb XML for this strategy (0-100, default 100). For an allocMethod=RATIO basket the ratios must sum to ~100, so adding to a basket that is already at 100 is rejected unless you also pass rebalance=\"proportional\". Ignored for FIXED/AUTO_MAX baskets, where the value is a per-strategy cap, not a share.",
+          "type": "number"
         },
         "rebalance": {
-          "type": "string",
-          "description": "How to keep allocMethod=RATIO baskets summing to ~100 when this strategy is added. Omit (default) to reject the call when the sum would leave 100 +/- 0.5 - existing strategies are never changed silently. Pass \"proportional\" to scale the existing strategies down so they total (100 - allocation_pct); allocation_pct must then be given explicitly and be between 0 and 100 exclusive. Ignored for FIXED/AUTO_MAX."
+          "description": "How to keep allocMethod=RATIO baskets summing to ~100 when this strategy is added. Omit (default) to reject the call when the sum would leave 100 +/- 0.5 - existing strategies are never changed silently. Pass \"proportional\" to scale the existing strategies down so they total (100 - allocation_pct); allocation_pct must then be given explicitly and be between 0 and 100 exclusive. Ignored for FIXED/AUTO_MAX.",
+          "type": "string"
         },
         "sid": {
-          "type": "string",
-          "description": "Strategy ID. Optional: if omitted, extracted from the <sId> element in the XML."
+          "description": "Strategy ID. Optional: if omitted, extracted from the <sId> element in the XML.",
+          "type": "string"
+        },
+        "strategy_xml": {
+          "description": "Full strategy XML content (.stg file)",
+          "type": "string"
+        },
+        "sbid": {
+          "description": "Strategy basket ID (must already exist)",
+          "type": "string"
+        },
+        "initial_capital": {
+          "description": "Initial money_strategy fund for this strategy (yen, default 0 = no funds; a strategy with 0 funds will not trade in BT). NOT applicable to an allocMethod=AUTO_MAX basket — AUTO_MAX derives per-strategy funds from the basket total and never reads money_strategy, so passing a value there is rejected rather than silently ignored; fund the basket itself instead.",
+          "type": "number"
         }
       },
       "required": [
@@ -650,12 +654,12 @@ export const BD_TOOLS_FALLBACK = [
       "type": "object",
       "properties": {
         "sid": {
-          "type": "string",
-          "description": "Strategy ID to remove. 'ALL' is rejected — call this tool once per sid, or use delete_basket to remove the whole basket at once."
+          "description": "Strategy ID to remove. 'ALL' is rejected — call this tool once per sid, or use delete_basket to remove the whole basket at once.",
+          "type": "string"
         },
         "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID"
+          "description": "Strategy basket ID",
+          "type": "string"
         }
       },
       "required": [
@@ -666,65 +670,65 @@ export const BD_TOOLS_FALLBACK = [
   },
   {
     "name": "create_portfolio_basket",
-    "description": "Create a new multi-strategy basket and fund it. Strategies can be inline XML, copies of an existing basket-member strategy, or copies of a Strategy List library template. allocMethod defaults to AUTO_MAX (each strategy draws on the shared basket capital and passes the remainder on) — pass allocMethod=RATIO to split the capital by percentage, or allocMethod=FIXED to pin an exact amount per strategy via strategies[].fixed_amount. The basket's capital is always deposited; per-strategy money rows are written only for RATIO and FIXED (AUTO_MAX derives them from the basket total). All writes happen in a single transaction. Does not run a backtest — use run_portfolio_backtest afterwards (sid='ALL' for the whole basket).",
+    "description": "Create a new multi-strategy basket and fund it. Strategies can be inline XML, copies of an existing basket-member strategy, or copies of a Strategy List library template. allocMethod defaults to AUTO_MAX (each strategy draws on the shared basket capital and passes the remainder on) — pass allocMethod=RATIO to split the capital by percentage, or allocMethod=FIXED to pin an exact amount per strategy via strategies[].fixed_amount. The basket's capital is always deposited; per-strategy money rows are written only for RATIO and FIXED (AUTO_MAX derives them from the basket total). All writes happen in a single transaction. Does not run a backtest — use run_portfolio_backtest afterwards (sid='ALL' for the whole basket). Basket-level settings (leverage, minimum cash maintenance ratio, …) are always created with defaults, even when strategies are copied from another basket; to duplicate an existing basket including its settings and money, use copy_basket.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "end_date": {
+          "description": "Basket end date (yyyyMMdd)",
+          "type": "string"
+        },
         "start_date": {
-          "type": "string",
-          "description": "Basket start date (yyyyMMdd)"
+          "description": "Basket start date (yyyyMMdd)",
+          "type": "string"
         },
         "sbid": {
-          "type": "string",
-          "description": "New basket ID. Optional: if omitted, auto-generated as PF_{timestamp}."
+          "description": "New basket ID. Optional: if omitted, auto-generated as PF_{timestamp}.",
+          "type": "string"
         },
         "strategies": {
           "items": {
-            "properties": {
-              "strategy_xml": {
-                "type": "string",
-                "description": "Full strategy XML content (.stg file). Required when source='xml'."
-              },
-              "source": {
-                "type": "string",
-                "description": "One of: 'xml' (inline strategy_xml), 'existing' (copy from another basket via sbid+sid), 'library' (copy from the account's Strategy List via sid)."
-              },
-              "sbid": {
-                "type": "string",
-                "description": "Source basket ID to copy the strategy from. Required when source='existing'."
-              },
-              "fixed_amount": {
-                "type": "number",
-                "description": "FIXED baskets only: the amount of money (yen) fixed to this strategy. Required on EVERY entry when allocMethod=FIXED, and the sum must not exceed basket_capital. Rejected for RATIO/AUTO_MAX."
-              },
-              "allocation_pct": {
-                "type": "number",
-                "description": "RATIO baskets only: assetAllocRatio / money share (%) for this strategy. Omit on ALL entries for an equal split across strategies; if provided, must be provided on every entry and sum to 100. Rejected for FIXED/AUTO_MAX, where the ratio is a per-strategy CAP rather than a share and every strategy is written uncapped."
-              },
-              "sid": {
-                "type": "string",
-                "description": "Strategy ID. Required for source='existing'/'library'; optional for source='xml' (extracted from <sId> if omitted)."
-              }
-            },
             "required": [
               "source"
             ],
-            "type": "object"
+            "type": "object",
+            "properties": {
+              "allocation_pct": {
+                "description": "RATIO baskets only: assetAllocRatio / money share (%) for this strategy. Omit on ALL entries for an equal split across strategies; if provided, must be provided on every entry and sum to 100. Rejected for FIXED/AUTO_MAX, where the ratio is a per-strategy CAP rather than a share and every strategy is written uncapped.",
+                "type": "number"
+              },
+              "sid": {
+                "description": "Strategy ID. Required for source='existing'/'library'; optional for source='xml' (extracted from <sId> if omitted).",
+                "type": "string"
+              },
+              "strategy_xml": {
+                "description": "Full strategy XML content (.stg file). Required when source='xml'.",
+                "type": "string"
+              },
+              "source": {
+                "description": "One of: 'xml' (inline strategy_xml), 'existing' (copy from another basket via sbid+sid), 'library' (copy from the account's Strategy List via sid).",
+                "type": "string"
+              },
+              "sbid": {
+                "description": "Source basket ID to copy the strategy from. Required when source='existing'.",
+                "type": "string"
+              },
+              "fixed_amount": {
+                "description": "FIXED baskets only: the amount of money (yen) fixed to this strategy. Required on EVERY entry when allocMethod=FIXED, and the sum must not exceed basket_capital. Rejected for RATIO/AUTO_MAX.",
+                "type": "number"
+              }
+            }
           },
           "description": "Strategies to include in the new basket (at least 1 entry).",
           "type": "array"
         },
         "allocMethod": {
-          "type": "string",
-          "description": "How basket capital is allocated to strategies. Default AUTO_MAX. AUTO_MAX = each strategy uses as much of the basket's capital as it needs and passes the rest on (best capital efficiency; the method used by 83% of live trading baskets) — no per-strategy amounts are stored. RATIO = the capital is split by strategies[].allocation_pct (must sum to 100). FIXED = each strategy gets exactly strategies[].fixed_amount yen."
+          "description": "How basket capital is allocated to strategies. Default AUTO_MAX. AUTO_MAX = each strategy uses as much of the basket's capital as it needs and passes the rest on (best capital efficiency; the method used by 83% of live trading baskets) — no per-strategy amounts are stored. RATIO = the capital is split by strategies[].allocation_pct (must sum to 100). FIXED = each strategy gets exactly strategies[].fixed_amount yen.",
+          "type": "string"
         },
         "basket_capital": {
-          "type": "number",
-          "description": "Total initial capital for the basket (yen). Always deposited to the basket itself; how it reaches each strategy depends on allocMethod. Default 10,000,000."
-        },
-        "end_date": {
-          "type": "string",
-          "description": "Basket end date (yyyyMMdd)"
+          "description": "Total initial capital for the basket (yen). Always deposited to the basket itself; how it reaches each strategy depends on allocMethod. Default 10,000,000.",
+          "type": "number"
         }
       },
       "required": [
@@ -735,30 +739,58 @@ export const BD_TOOLS_FALLBACK = [
     }
   },
   {
+    "name": "copy_basket",
+    "description": "Duplicate an existing basket as a whole: its basket-level settings (leverage, minimum cash maintenance ratio, allocation method and every other basket setting), all member strategies (enabled and disabled, same order) and its full money history (basket and per-strategy deposits/withdrawals, so the new basket starts with the same capital). Use this instead of create_portfolio_basket when the new basket must behave like an existing one. Backtest results are NOT copied — run run_portfolio_backtest on the new basket. To change the capital afterwards use adjust_basket_capital; to change settings use update_basket_settings.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "start_date": {
+          "description": "New basket start date (yyyyMMdd, optional). Give start_date and end_date together, or omit both to keep the source basket's period.",
+          "type": "string"
+        },
+        "sbid": {
+          "description": "ID for the new basket (optional; default 'CP_' + timestamp). Must not exist yet.",
+          "type": "string"
+        },
+        "source_sbid": {
+          "description": "ID of the basket to duplicate",
+          "type": "string"
+        },
+        "end_date": {
+          "description": "New basket end date (yyyyMMdd, optional). See start_date.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_sbid"
+      ]
+    }
+  },
+  {
     "name": "adjust_basket_capital",
     "description": "Deposit money into a basket or withdraw money from it. This is how a basket gets the capital its backtests trade with. For RATIO baskets the amount is also split across the strategies by their allocation percentages; for AUTO_MAX the strategies draw on the basket total automatically, so nothing further is needed; for FIXED you must also set each strategy's amount with adjust_strategy_capital. Withdrawals are a two-step confirm: call without 'confirm' to preview the resulting balances, then call again with confirm=true. Does not run a backtest.",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "note": {
-          "type": "string",
-          "description": "Optional free-text note recorded with the entry (max 50 characters)."
-        },
-        "sbid": {
-          "type": "string",
-          "description": "Basket ID to deposit into / withdraw from."
-        },
         "confirm": {
-          "type": "boolean",
-          "description": "Required for direction='withdraw' only. Call without it first to get a preview of the resulting balances, show that to the user, then call again with confirm=true."
+          "description": "Required for direction='withdraw' only. Call without it first to get a preview of the resulting balances, show that to the user, then call again with confirm=true.",
+          "type": "boolean"
         },
         "amount": {
-          "type": "number",
-          "description": "Amount of money in yen. Always a POSITIVE number — use direction to withdraw."
+          "description": "Amount of money in yen. Always a POSITIVE number — use direction to withdraw.",
+          "type": "number"
         },
         "direction": {
-          "type": "string",
-          "description": "'deposit' (default) or 'withdraw'."
+          "description": "'deposit' (default) or 'withdraw'.",
+          "type": "string"
+        },
+        "note": {
+          "description": "Optional free-text note recorded with the entry (max 50 characters).",
+          "type": "string"
+        },
+        "sbid": {
+          "description": "Basket ID to deposit into / withdraw from.",
+          "type": "string"
         }
       },
       "required": [
@@ -773,29 +805,29 @@ export const BD_TOOLS_FALLBACK = [
     "inputSchema": {
       "type": "object",
       "properties": {
-        "confirm": {
-          "type": "boolean",
-          "description": "Required for direction='withdraw' only. Call without it first to get a preview of the resulting balance, show that to the user, then call again with confirm=true."
-        },
-        "direction": {
-          "type": "string",
-          "description": "'deposit' (default) or 'withdraw'."
-        },
-        "sbid": {
-          "type": "string",
-          "description": "Basket ID the strategy belongs to."
-        },
-        "amount": {
-          "type": "number",
-          "description": "Amount of money in yen. Always a POSITIVE number — use direction to withdraw."
-        },
         "note": {
-          "type": "string",
-          "description": "Optional free-text note recorded with the entry (max 50 characters)."
+          "description": "Optional free-text note recorded with the entry (max 50 characters).",
+          "type": "string"
         },
         "sid": {
-          "type": "string",
-          "description": "Strategy ID to fund."
+          "description": "Strategy ID to fund.",
+          "type": "string"
+        },
+        "confirm": {
+          "description": "Required for direction='withdraw' only. Call without it first to get a preview of the resulting balance, show that to the user, then call again with confirm=true.",
+          "type": "boolean"
+        },
+        "direction": {
+          "description": "'deposit' (default) or 'withdraw'.",
+          "type": "string"
+        },
+        "sbid": {
+          "description": "Basket ID the strategy belongs to.",
+          "type": "string"
+        },
+        "amount": {
+          "description": "Amount of money in yen. Always a POSITIVE number — use direction to withdraw.",
+          "type": "number"
         }
       },
       "required": [
@@ -811,33 +843,33 @@ export const BD_TOOLS_FALLBACK = [
     "inputSchema": {
       "type": "object",
       "properties": {
-        "strictFillPrice": {
-          "type": "boolean",
-          "description": "New strict-fill-price setting. Omit to keep the current value."
-        },
-        "leverageFactor": {
-          "type": "number",
-          "description": "New leverage factor. Omit to keep the current value."
-        },
-        "minMaintenanceFundsRatio": {
-          "type": "number",
-          "description": "New maintenance funds ratio (%). Omit to keep the current value. Recommended 0 (RATIO)."
-        },
         "compoundInterestMethod": {
-          "type": "string",
-          "description": "New compound interest method (NONE/NONE_SUBTRACT/DAILY/WEEKLY/MONTHLY/YEARLY). Omit to keep the current value."
+          "description": "New compound interest method (NONE/NONE_SUBTRACT/DAILY/WEEKLY/MONTHLY/YEARLY). Omit to keep the current value.",
+          "type": "string"
         },
         "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID"
+          "description": "Strategy basket ID",
+          "type": "string"
         },
         "allowDuplicateTrade": {
-          "type": "boolean",
-          "description": "New allow-duplicate-trade setting. Omit to keep the current value."
+          "description": "New allow-duplicate-trade setting. Omit to keep the current value.",
+          "type": "boolean"
         },
         "allocMethod": {
-          "type": "string",
-          "description": "New allocation method (RATIO/FIXED/AUTO_MAX). Omit to keep the current value. CHANGING THIS CLEARS AND RE-SEEDS ALL MONEY for this basket — see tool description."
+          "description": "New allocation method (RATIO/FIXED/AUTO_MAX). Omit to keep the current value. CHANGING THIS CLEARS AND RE-SEEDS ALL MONEY for this basket — see tool description.",
+          "type": "string"
+        },
+        "strictFillPrice": {
+          "description": "New strict-fill-price setting. Omit to keep the current value.",
+          "type": "boolean"
+        },
+        "leverageFactor": {
+          "description": "New leverage factor. Omit to keep the current value.",
+          "type": "number"
+        },
+        "minMaintenanceFundsRatio": {
+          "description": "New maintenance funds ratio (%). Omit to keep the current value. Recommended 0 (RATIO).",
+          "type": "number"
         }
       },
       "required": [
@@ -853,28 +885,28 @@ export const BD_TOOLS_FALLBACK = [
       "properties": {
         "allocations": {
           "items": {
-            "properties": {
-              "allocation_pct": {
-                "type": "number",
-                "description": "New assetAllocRatio (%). RATIO: this strategy's share of the basket. AUTO_MAX: this strategy's CAP, where 100 means no cap and 0 means no funds at all"
-              },
-              "sid": {
-                "type": "string",
-                "description": "Strategy ID (must be an existing basket member)"
-              }
-            },
             "required": [
               "sid",
               "allocation_pct"
             ],
-            "type": "object"
+            "type": "object",
+            "properties": {
+              "allocation_pct": {
+                "description": "New assetAllocRatio (%). RATIO: this strategy's share of the basket. AUTO_MAX: this strategy's CAP, where 100 means no cap and 0 means no funds at all",
+                "type": "number"
+              },
+              "sid": {
+                "description": "Strategy ID (must be an existing basket member)",
+                "type": "string"
+              }
+            }
           },
           "description": "New allocation for EVERY strategy currently in the basket (exact set match, no missing/extra/duplicate sids). For an allocMethod=RATIO basket the values are shares and must sum to ~100. For AUTO_MAX they are per-strategy CAPS, so there is NO sum constraint — 100 each (sum = 100 x number of strategies) is the normal, uncapped setting.",
           "type": "array"
         },
         "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID"
+          "description": "Strategy basket ID",
+          "type": "string"
         }
       },
       "required": [
@@ -897,8 +929,8 @@ export const BD_TOOLS_FALLBACK = [
           "type": "array"
         },
         "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID"
+          "description": "Strategy basket ID",
+          "type": "string"
         }
       },
       "required": [
@@ -914,8 +946,8 @@ export const BD_TOOLS_FALLBACK = [
       "type": "object",
       "properties": {
         "sid": {
-          "type": "string",
-          "description": "Strategy ID (Strategy List library entry)"
+          "description": "Strategy ID (Strategy List library entry)",
+          "type": "string"
         }
       },
       "required": [
@@ -930,12 +962,12 @@ export const BD_TOOLS_FALLBACK = [
       "type": "object",
       "properties": {
         "xml": {
-          "type": "string",
-          "description": "Full strategy XML content (.stg file)"
+          "description": "Full strategy XML content (.stg file)",
+          "type": "string"
         },
         "sid": {
-          "type": "string",
-          "description": "Strategy ID (Strategy List library entry)"
+          "description": "Strategy ID (Strategy List library entry)",
+          "type": "string"
         }
       },
       "required": [
@@ -951,8 +983,8 @@ export const BD_TOOLS_FALLBACK = [
       "type": "object",
       "properties": {
         "sid": {
-          "type": "string",
-          "description": "Strategy ID to search for across all baskets"
+          "description": "Strategy ID to search for across all baskets",
+          "type": "string"
         }
       },
       "required": [
@@ -967,20 +999,20 @@ export const BD_TOOLS_FALLBACK = [
       "type": "object",
       "properties": {
         "xml": {
-          "type": "string",
-          "description": "Full strategy XML content (.stg file)"
+          "description": "Full strategy XML content (.stg file)",
+          "type": "string"
         },
         "sid": {
-          "type": "string",
-          "description": "Strategy ID. Optional: if omitted, extracted from the <sId> element in the XML."
+          "description": "Strategy ID. Optional: if omitted, extracted from the <sId> element in the XML.",
+          "type": "string"
         },
         "rating": {
-          "type": "number",
-          "description": "Optional rating (default 0, must be >= 0). Only applied when creating a new entry."
+          "description": "Optional rating (default 0, must be >= 0). Only applied when creating a new entry.",
+          "type": "number"
         },
         "description": {
-          "type": "string",
-          "description": "Optional description (truncated to 100 chars). Only applied when creating a new entry."
+          "description": "Optional description (truncated to 100 chars). Only applied when creating a new entry.",
+          "type": "string"
         }
       },
       "required": [
@@ -994,13 +1026,13 @@ export const BD_TOOLS_FALLBACK = [
     "inputSchema": {
       "type": "object",
       "properties": {
-        "sid": {
-          "type": "string",
-          "description": "Strategy ID to delete from the Strategy List library"
-        },
         "confirm": {
-          "type": "boolean",
-          "description": "Omit to get a preview of what would be deleted (nothing is changed). Pass true to actually delete. Never pass true without showing the user what will be removed and getting their explicit agreement."
+          "description": "Omit to get a preview of what would be deleted (nothing is changed). Pass true to actually delete. Never pass true without showing the user what will be removed and getting their explicit agreement.",
+          "type": "boolean"
+        },
+        "sid": {
+          "description": "Strategy ID to delete from the Strategy List library",
+          "type": "string"
         }
       },
       "required": [
@@ -1014,13 +1046,13 @@ export const BD_TOOLS_FALLBACK = [
     "inputSchema": {
       "type": "object",
       "properties": {
-        "sbid": {
-          "type": "string",
-          "description": "Strategy basket ID to delete"
-        },
         "confirm": {
-          "type": "boolean",
-          "description": "Omit to get a preview of what would be deleted (nothing is changed). Pass true to actually delete. Never pass true without showing the user what will be removed and getting their explicit agreement."
+          "description": "Omit to get a preview of what would be deleted (nothing is changed). Pass true to actually delete. Never pass true without showing the user what will be removed and getting their explicit agreement.",
+          "type": "boolean"
+        },
+        "sbid": {
+          "description": "Strategy basket ID to delete",
+          "type": "string"
         }
       },
       "required": [
@@ -1070,7 +1102,13 @@ export const BD_TOOLS_FALLBACK = [
     "inputSchema": {
       "type": "object",
       "properties": {
+        "factors": {
+          "description": "任意。実測値域の詳細（分位点の全体）が必要なFactorのクラス名をカンマ区切りで指定します（例 SMARateOfDivergenceFactor,RSIFactor）。カタログ本文には代表期間の要約しか含まれないため、条件の閾値を数値で決める段階で指定してください。",
+          "type": "string"
+        },
         "category": {
+          "description": "basic=基本データ(156), trend=トレンド系(36), oscillator=オシレーター系(41), compound=複合分析(30), regression=線形回帰(8), volatility=ボラティリティー(8), correlation=連動性指標(3), position=ポジション状態(19), signal=シグナル(5), performance=パフォーマンス(1), setting=設定値(2), test=テスト(1), etc=その他(2), value=値(2)",
+          "type": "string",
           "enum": [
             "basic",
             "trend",
@@ -1086,13 +1124,7 @@ export const BD_TOOLS_FALLBACK = [
             "test",
             "etc",
             "value"
-          ],
-          "description": "basic=基本データ(156), trend=トレンド系(36), oscillator=オシレーター系(41), compound=複合分析(30), regression=線形回帰(8), volatility=ボラティリティー(8), correlation=連動性指標(3), position=ポジション状態(19), signal=シグナル(5), performance=パフォーマンス(1), setting=設定値(2), test=テスト(1), etc=その他(2), value=値(2)",
-          "type": "string"
-        },
-        "factors": {
-          "type": "string",
-          "description": "任意。実測値域の詳細（分位点の全体）が必要なFactorのクラス名をカンマ区切りで指定します（例 SMARateOfDivergenceFactor,RSIFactor）。カタログ本文には代表期間の要約しか含まれないため、条件の閾値を数値で決める段階で指定してください。"
+          ]
         }
       },
       "required": [
@@ -1107,6 +1139,8 @@ export const BD_TOOLS_FALLBACK = [
       "type": "object",
       "properties": {
         "strategy": {
+          "description": "ロードするサンプル戦略名。個別指定または 'ALL' で全件。",
+          "type": "string",
           "enum": [
             "Long1",
             "Long4",
@@ -1114,9 +1148,7 @@ export const BD_TOOLS_FALLBACK = [
             "Short1",
             "LongStop1",
             "ALL"
-          ],
-          "description": "ロードするサンプル戦略名。個別指定または 'ALL' で全件。",
-          "type": "string"
+          ]
         }
       },
       "required": [
@@ -1131,6 +1163,8 @@ export const BD_TOOLS_FALLBACK = [
       "type": "object",
       "properties": {
         "category": {
+          "description": "案内する分野。overview=全体像（既定）, create=新規戦略の作成（AI-Strategist）, backtest=バックテスト, basket=バスケット（ポートフォリオ）, library=戦略ライブラリ, improve=既存戦略の改良, all=すべて。create は AI-Strategist による新規戦略の作成（戦略づくりの起点）",
+          "type": "string",
           "enum": [
             "overview",
             "create",
@@ -1139,9 +1173,7 @@ export const BD_TOOLS_FALLBACK = [
             "library",
             "improve",
             "all"
-          ],
-          "description": "案内する分野。overview=全体像（既定）, create=新規戦略の作成（AI-Strategist）, backtest=バックテスト, basket=バスケット（ポートフォリオ）, library=戦略ライブラリ, improve=既存戦略の改良, all=すべて。create は AI-Strategist による新規戦略の作成（戦略づくりの起点）",
-          "type": "string"
+          ]
         }
       },
       "required": []
@@ -1168,6 +1200,6 @@ export const BD_PROTOCOL_VERSION = "2025-06-18";
 
 // atrasbtmcp's own SERVER_NAME / SERVER_VERSION, NOT this client's version.
 export const BD_SNAPSHOT_META = {
-  "capturedAt": "2026-09-15T11:56:31Z",
+  "capturedAt": "2026-10-07T00:40:04Z",
   "serverVersion": "atrasbt-mcp/1.0.0"
 };

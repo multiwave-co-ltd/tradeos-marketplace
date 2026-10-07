@@ -13,7 +13,7 @@
 //     (SAC 指摘②: a value in argv is readable via `ps` by any local user;
 //     env vars are not) — the credential-resolution chain `index.js` relies
 //     on treats this env pair as the primary source, argv as fallback only
-//   - the tool-count arithmetic (BD 44 + RT 9 + local 3 = 56) that the docs
+//   - the tool-count arithmetic (BD 45 + RT 9 + local 3 = 57) that the docs
 //     (root README.md) now advertise
 
 import { test } from 'node:test';
@@ -82,11 +82,11 @@ test('.mcp.json passes both userConfig credentials through env (SAC 指摘②)',
   assert.equal(env.TRADEOS_PASSWORD, '${user_config.tradeos_password}');
 });
 
-test('tool-count arithmetic matches what the docs advertise (BD 44 + RT 9 + local 3 = 56)', () => {
-  assert.equal(BD_TOOL_COUNT, 44);
+test('tool-count arithmetic matches what the docs advertise (BD 45 + RT 9 + local 3 = 57)', () => {
+  assert.equal(BD_TOOL_COUNT, 45);
   assert.equal(RT_TOOLS_FALLBACK.length, 9);
   assert.equal(LOCAL_TOOL_NAMES.length, 3);
-  assert.equal(BD_TOOL_COUNT + RT_TOOLS_FALLBACK.length + LOCAL_TOOL_NAMES.length, 56);
+  assert.equal(BD_TOOL_COUNT + RT_TOOLS_FALLBACK.length + LOCAL_TOOL_NAMES.length, 57);
 });
 
 test('local tool names are exactly the 3 auth tools', () => {
