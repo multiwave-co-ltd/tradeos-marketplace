@@ -345,12 +345,19 @@ export function createTokenStore({ dir, now = Date.now }) {
     }
   }
 
+  // 🔴 reason is decided by the store, not the caller (W41): if our own
+  // in-process counter has moved past the attempt's baseline, this process
+  // itself invalidated (logout) — 'self'. Otherwise only the file changed,
+  // meaning some other process did it — 'other'.
+  // 0.7.0 残差 W3: exported on its own (no side effect — unlike noteDiscard it
+  // records nothing) so the RT discard record can carry the same reason
+  // without touching the BT discard memory shown by auth_status.
+  function discardReason(attempt) {
+    return attempt && attempt.counter !== counter ? 'self' : 'other';
+  }
+
   function noteDiscard(attempt, { keyId } = {}) {
-    // 🔴 reason is decided by the store, not the caller (W41): if our own
-    // in-process counter has moved past the attempt's baseline, this process
-    // itself invalidated (logout) — 'self'. Otherwise only the file changed,
-    // meaning some other process did it — 'other'.
-    const reason = attempt && attempt.counter !== counter ? 'self' : 'other';
+    const reason = discardReason(attempt);
     const at = new Date(now()).toISOString();
     const rec = { at, reason, keyId: keyId ?? null };
     // 🔴 W-R4: a keyId-less call (login-flow.js's abortDiscarded() — a
@@ -418,6 +425,7 @@ export function createTokenStore({ dir, now = Date.now }) {
     endAttempt,
     current,
     epochFileExists,
+    discardReason,
     noteDiscard,
     lastDiscard,
     noteAuthFailure,

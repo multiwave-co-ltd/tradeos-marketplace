@@ -921,11 +921,14 @@ function sendTo(up, msg, opts = {}) {
                 process.stderr.write(`${LOG} WARNING: ${up.label} の鍵ファイルを削除できませんでした。\n`);
               }
               provider.resetKey();   // apiKey=null / initialized=false / sessionId=null (A-29)
+              // 🔴 0.7.0（W1）: OIDC の RT の 401 は BT の OIDC と同じ方針 — その場で
+              // 再発行しない（access_token が無い）。rtOidcFailure に記録して
+              // 再ログインを案内する（rtGate.noteFailure は通さない）。
+              // 🔴 0.7.0 残差 W4: 記録はこの鍵を実際に外したときだけ。CAS が何も
+              // しなかった（新しい鍵が既に適用されている）401 は記録しない
+              // — 使える新しい鍵があるのに「鍵が無効になりました」と案内しないため。
+              if (up.id === 'rt' && providerKind.rt === 'oidc') noteRtOidcOutcome({ status: 'failed', code: 'unauthorized' });
             }
-            // 🔴 0.7.0（W1）: OIDC の RT の 401 は BT の OIDC と同じ方針 — その場で
-            // 再発行しない（access_token が無い）。rtOidcFailure に記録して
-            // 再ログインを案内する（rtGate.noteFailure は通さない）。
-            if (up.id === 'rt' && providerKind.rt === 'oidc') noteRtOidcOutcome({ status: 'failed', code: 'unauthorized' });
             resolve({ status: 401, messages: [], failure: { kind: 'AUTH_REQUIRED', detail: 'login required' } });
             return;
           }
@@ -1336,6 +1339,14 @@ function maskedOutputStream(question) {
   });
 }
 
+// 🔴 plugin 0.4.0 残差 W4: 入力が閉じている（Claude の Bash など TTY でない環境で
+// stdin が空）と、旧版は readline が答えを返さないまま event loop が空になり、
+// 何も出さずに exit 0 していた。答えを読めないときは null を返し、呼び手が
+// 「確認できない理由と取れる手段」を出して終える。
+// - 待っている間に入力が閉じた → readline の 'close'
+// - 既に閉じていた（'end' は二度と来ない）→ event loop が空になった時点の
+//   'beforeExit'。setImmediate で仕事を積むのは、次の ask() の後にも
+//   'beforeExit' が再び来るようにするため（積まないとそのまま終了する）。
 function ask(question, { mask = false } = {}) {
   return new Promise((resolve) => {
     const rl = createInterface({
@@ -1343,7 +1354,23 @@ function ask(question, { mask = false } = {}) {
       output: mask ? maskedOutputStream(question) : process.stdout,
       terminal: true,
     });
-    rl.question(question, (ans) => { rl.close(); if (mask) process.stdout.write('\n'); resolve(ans.trim()); });
+    let settled = false;
+    const onBeforeExit = () => { if (!settled) setImmediate(() => rl.close()); };
+    process.once('beforeExit', onBeforeExit);
+    rl.on('close', () => {
+      if (settled) return;
+      settled = true;
+      process.removeListener('beforeExit', onBeforeExit);
+      process.stdout.write('\n');
+      resolve(null);
+    });
+    rl.question(question, (ans) => {
+      settled = true;
+      process.removeListener('beforeExit', onBeforeExit);
+      rl.close();
+      if (mask) process.stdout.write('\n');
+      resolve(ans.trim());
+    });
   });
 }
 
@@ -1560,16 +1587,28 @@ function buildSetupLoginFlow() {
 // the keys in the SAME order as `result.keys`, so the 1-based position in
 // that listing is still a valid index into `result.keys` for the selection
 // below.
-async function printAwaitReplaceAndChoose(setupLoginFlow, result, { printed = false } = {}) {
+async function printAwaitReplaceAndChoose(setupLoginFlow, result, { printed = false, rt = false } = {}) {
   if (!printed) process.stdout.write(`${result.message}\n`);
   const keys = result.keys || [];
-  const choice = await ask('上に表示された順に、1 から始まる番号で選択してください（何も入力せず Enter で中止）: ');
+  const answer = await ask('上に表示された順に、1 から始まる番号で選択してください（何も入力せず Enter で中止）: ');
+  // 🔴 plugin 0.4.0 残差 W5: 全角数字（「１」）も受け付ける（NFKC で半角へ）。
+  const choice = answer == null ? '' : answer.normalize('NFKC').trim();
+  const idx = choice ? Number(choice) - 1 : NaN;
+  const valid = Number.isInteger(idx) && idx >= 0 && idx < keys.length;
+  if (!valid && rt) {
+    // 🔴 plugin 0.4.0 残差 W3: RT の置き換えだけの中止（BT は完了済み）は、初回の
+    // RT 段の失敗と同じく exit 0（RT だけの失敗で BT のログインを失敗にしない）。
+    if (choice) process.stderr.write('無効な選択です。中止しました。\n');
+    else process.stdout.write('中止しました。\n');
+    process.stdout.write('リアルトレードの鍵の置き換えは行いませんでした（バックテストはそのままご利用いただけます）。\n');
+    process.stdout.write(`${g('block.setupDone', 'tty')}\n`);
+    process.exit(0);
+  }
   if (!choice) {
     process.stdout.write('中止しました。\n');
     process.exit(1);
   }
-  const idx = Number(choice) - 1;
-  if (!Number.isInteger(idx) || idx < 0 || idx >= keys.length) {
+  if (!valid) {
     process.stderr.write('無効な選択です。中止しました。\n');
     process.exit(1);
   }
@@ -1612,7 +1651,7 @@ async function runSetupOidc() {
         return;
       }
       case 'await_replace': {
-        result = await printAwaitReplaceAndChoose(setupLoginFlow, result);
+        result = await printAwaitReplaceAndChoose(setupLoginFlow, result, { rt: result.purpose === 'rt' });
         continue;
       }
       case 'started': {
@@ -1632,11 +1671,17 @@ async function runSetupOidc() {
         // （RT は次回の `--setup` / `tradeos_login`）で exit 0。
         if (result.rt && result.rt.status === 'await_replace' && Array.isArray(result.rt.keys) && result.rt.keys.length) {
           const ans = await ask('リアルトレードの鍵を置き換えますか？ [y/N]: ');
-          if (isYes(ans)) {
-            result = await printAwaitReplaceAndChoose(setupLoginFlow, { keys: result.rt.keys }, { printed: true });
+          if (ans == null) {
+            // 🔴 plugin 0.4.0 残差 W4: 答えを読めない（TTY でない環境）。黙って終えず、
+            // 理由と取れる手段を出す。BT は完了しているので exit 0。
+            process.stdout.write('入力を受け付けられない環境のため、リアルトレードの鍵を置き換えるかどうかを確認できませんでした（バックテストはそのままご利用いただけます）。'
+              + '置き換える場合は、ご自身のターミナルで `--setup` を実行してください。\n');
+          } else if (isYes(ans)) {
+            result = await printAwaitReplaceAndChoose(setupLoginFlow, { keys: result.rt.keys }, { printed: true, rt: true });
             continue;
+          } else {
+            process.stdout.write('リアルトレードの鍵の置き換えは行いませんでした（バックテストはそのままご利用いただけます）。\n');
           }
-          process.stdout.write('リアルトレードの鍵の置き換えは行いませんでした（バックテストはそのままご利用いただけます）。\n');
         }
         process.stdout.write(`${g('block.setupDone', 'tty')}\n`);
         process.exit(0);
@@ -1649,6 +1694,15 @@ async function runSetupOidc() {
         return;
       }
       default: {
+        // 🔴 plugin 0.4.0 残差 W3: RT の置き換えだけの失敗（BT は完了済み・
+        // login-flow が purpose:'rt' を付ける — 'failed' / 'expired' / 'busy'）は、
+        // 初回の RT 段の失敗（done に一文を添えて exit 0）と揃えて exit 0。
+        if (result.purpose === 'rt') {
+          process.stdout.write(`${result.message}\n`);
+          process.stdout.write(`${g('block.setupDone', 'tty')}\n`);
+          process.exit(0);
+          return;
+        }
         // 'failed' | 'prepare_failed' | 'expired' | 'busy'
         process.stderr.write(`${result.message}\n`);
         process.exit(1);

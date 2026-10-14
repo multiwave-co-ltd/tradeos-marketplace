@@ -511,7 +511,7 @@ test('H7: --setup with a stale cached oidc-apikey reaches AWAIT_REPLACE and comp
 const RT_KEY_A = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
 const RT_KEY_B = 'ffffffffffffffffffffffffffffffff';
 
-async function startRtTradeosApiMock({ rtKeys = [] } = {}) {
+async function startRtTradeosApiMock({ rtKeys = [], rtReissueFail = null } = {}) {
   const state = { btReissue: [], rtList: 0, rtReissue: [] };
   return new Promise((resolve, reject) => {
     const server = createHttpsServer({ key: H6_TLS_KEY, cert: H6_TLS_CERT }, async (req, res) => {
@@ -539,6 +539,10 @@ async function startRtTradeosApiMock({ rtKeys = [] } = {}) {
       }
       if (req.method === 'POST' && u.pathname === '/me/rt-apikey') {
         state.rtReissue.push(parsed);
+        if (rtReissueFail) {
+          sendJson(res, rtReissueFail.status, { error: { code: rtReissueFail.code } });
+          return;
+        }
         sendJson(res, 201, { api_key: 'rt-test-new-rt-key', key_id: (parsed && parsed.key_id) || RT_KEY_A });
         return;
       }
@@ -727,4 +731,62 @@ test('0.4.0 review W1: `--setup --legacy` also deletes the OIDC RT key file, aft
   assert.ok(bumpAt >= 0, 'epoch bump must be in runSetupLegacyFlag');
   assert.ok(rtClearAt > bumpAt, 'RT key file must be cleared after the epoch bump');
   assert.equal(body.includes('OIDC_RT_KEYMETA_FILE'), false, 'RT keymeta must be kept (N2)');
+});
+
+// --- 0.4.0 review residuals (plugin W3 / W4 / W5) ---------------------------
+
+test('plugin 残差 W3: an RT-only failure at the in-process RT replace exits 0 like the first RT stage (BT stays done)', async () => {
+  const idp = await startH7DeviceIdp({ userCode: 'RTCD-0004' });
+  const api = await startRtTradeosApiMock({ rtKeys: [RT_KEY_A, RT_KEY_B], rtReissueFail: { status: 403, code: 'entitlement_inactive' } });
+  try {
+    const home = makeHome();
+    const { code, out, err } = await runSetupProcess({
+      env: rtSetupEnv(idp, api), home, stdinLines: ['y', 'y', '1'], feedDelayMs: 400,
+    }, 20_000);
+    assert.equal(code, 0, `an RT-only failure must not fail the BT login\nstdout: ${out}\nstderr: ${err}`);
+    assert.match(out + err, /ご契約が有効でないため、リアルトレードの鍵を発行できません/);
+    assert.match(out, /切替が完了しました/);
+    assert.equal(readFileSync(path.join(home, '.tradeos', 'oidc-apikey'), 'utf8').trim(), 'rt-test-new-bt-key');
+    assert.equal(existsSync(path.join(home, '.tradeos', 'oidc-rt-apikey')), false);
+  } finally {
+    await idp.close();
+    await api.close();
+  }
+});
+
+test('plugin 残差 W4: no answer can be read for the RT replace y/N (stdin closed) -> says why and what to do, exit 0 (not a silent exit)', async () => {
+  const idp = await startH7DeviceIdp({ userCode: 'RTCD-0005' });
+  const api = await startRtTradeosApiMock({ rtKeys: [RT_KEY_A, RT_KEY_B] });
+  try {
+    const home = makeHome();
+    const { code, out, err } = await runSetupProcess({
+      env: rtSetupEnv(idp, api), home, stdinLines: ['y'], feedDelayMs: 400,
+    }, 20_000);
+    assert.equal(code, 0, `stdout: ${out}\nstderr: ${err}`);
+    assert.match(out + err, /リアルトレードの鍵を置き換えるかどうかを確認できませんでした/);
+    assert.match(out + err, /ご自身のターミナルで `--setup` を実行してください/);
+    assert.equal(api.state.rtReissue.length, 0);
+    assert.equal(readFileSync(path.join(home, '.tradeos', 'oidc-apikey'), 'utf8').trim(), 'rt-test-new-bt-key');
+  } finally {
+    await idp.close();
+    await api.close();
+  }
+});
+
+test('plugin 残差 W5: a full-width number (１) is accepted for the RT key choice', async () => {
+  const idp = await startH7DeviceIdp({ userCode: 'RTCD-0006' });
+  const api = await startRtTradeosApiMock({ rtKeys: [RT_KEY_A, RT_KEY_B] });
+  try {
+    const home = makeHome();
+    const { code, out, err } = await runSetupProcess({
+      env: rtSetupEnv(idp, api), home, stdinLines: ['y', 'y', '１'], feedDelayMs: 400,
+    }, 20_000);
+    assert.equal(code, 0, `stdout: ${out}\nstderr: ${err}`);
+    assert.doesNotMatch(err, /無効な選択です/);
+    assert.equal(api.state.rtReissue.length, 1);
+    assert.equal(api.state.rtReissue[0].key_id, RT_KEY_A);
+  } finally {
+    await idp.close();
+    await api.close();
+  }
 });

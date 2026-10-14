@@ -669,7 +669,9 @@ export function createLoginFlow(deps) {
       route,
       email: attempt.email,
       discarded_at: new Date(now()).toISOString(),
-      discard_reason: 'logout',
+      // 🔴 0.7.0 残差 W3: 実際の理由（BT の破棄記録と同じ 'self' / 'other'）。
+      // 旧版は常に 'logout' だった（他プロセスの logout でも）。
+      discard_reason: tokenStore.discardReason(attempt),
     }, rtKeymetaFile);
     if (ok) deleteBreadcrumb(rtBreadcrumbFile);
   }
@@ -793,6 +795,33 @@ export function createLoginFlow(deps) {
     return out;
   }
 
+  // 🔴 0.7.0 残差 W2: RT 段を待っている間に、このプロセス自身の tradeos_logout が
+  // 入った（logout は BT / RT の鍵ファイルを消し、両 upstream を resetKey 済み）。
+  // ここで BT の done を返すと「ログインが完了しました」と言いながら鍵が無い
+  // 状態になるので、BT の 6 点目（post-#7b discard の 'self'）と同じ case.10 に
+  // RT の 'discarded' の一文を添えて返す。
+  // ⚠️ 他プロセスの logout（'other'）はここでは扱わない — このプロセスの BT 鍵は
+  // 適用されたまま使えるので、D-9 ③ のとおり RT だけの失敗にとどめる。
+  function loggedOutDuringRtStage(attempt) {
+    return !!rtLeg && !tokenStore.matchesBaseline(attempt) && tokenStore.discardReason(attempt) === 'self';
+  }
+
+  function abortAfterRtStage(attempt, surface, btKeyId) {
+    try { keyProvider.resetKey(); } catch { /* best-effort */ }
+    const d = tokenStore.noteDiscard(attempt, btKeyId != null ? { keyId: btKeyId } : {});
+    tokenStore.discardToken(attempt);
+    tokenStore.endAttempt(attempt);
+    const rt = { status: 'failed', code: 'discarded' };
+    noteRt(rt);
+    return {
+      kind: 'failed',
+      code: 'discarded',
+      reason: d.reason,
+      message: `${g('case.10', surface)}\n${g('aux.rt', surface, rt)}`,
+      rt: rtSummary(rt),
+    };
+  }
+
   // BT の done の直前の後始末。RT が AWAIT_REPLACE に入ったときだけ試行を
   // 生かしたまま返す（次の tradeos_login の replace_key_id で RT を完了する）。
   function finishBtDone(attempt, rt) {
@@ -808,7 +837,8 @@ export function createLoginFlow(deps) {
   async function completeRtReplaceLocked(attempt, replaceKeyId, surface) {
     const lockNonce = acquireLock();
     if (lockNonce == null) {
-      return { kind: 'busy', message: g('entry.busy', surface) };
+      // plugin 残差 W3: purpose を添える（BT は完了済み — RT だけの結果と分かるように）
+      return { kind: 'busy', purpose: 'rt', message: g('entry.busy', surface) };
     }
     const endRt = (o) => {
       tokenStore.discardToken(attempt);
@@ -942,6 +972,7 @@ export function createLoginFlow(deps) {
         if (!tokenStore.matchesBaseline(attempt)) return abortDiscarded(attempt, surface);
         keyProvider.applyKey(keep.cachedKey);
         const rt = await runRtStage(attempt, surface);
+        if (loggedOutDuringRtStage(attempt)) return abortAfterRtStage(attempt, surface, null);
         finishBtDone(attempt, rt);
         const successMsg = g('aux.doneSuccess', surface, {
           email: attempt.email,
@@ -1053,6 +1084,7 @@ export function createLoginFlow(deps) {
       if (ok) deleteBreadcrumb();
       // 🔴 0.7.0（D-9 ②）: BT の鍵を保存した後、同じ試行の寿命の中で RT 鍵を取る。
       const rt = await runRtStage(attempt, surface);
+      if (loggedOutDuringRtStage(attempt)) return abortAfterRtStage(attempt, surface, r7b.key_id);
       finishBtDone(attempt, rt);
 
       // 🔴 H3: D-4 必須の 4 要素（email 復唱 / 置き換えた鍵の key_id 復唱 /
@@ -1644,6 +1676,14 @@ export function createLoginFlow(deps) {
       // 🔴 snapshot が無い残留レコードは期限切れと同じ扱い（W69）。noteDiscard は呼ばない
       tokenStore.discardToken(current);
       tokenStore.endAttempt(current);
+      // 🔴 plugin 残差 W2: RT の置き換えの選択（BT は完了済み）が期限切れになった
+      // ときは、汎用の case.7（「ログインの有効期限が切れました…最初から」）ではなく
+      // RT の期限切れの文言（バックテストはこのまま使える）を返す。
+      if (current.replacePurpose === 'rt' && rtLeg) {
+        const o = { status: 'failed', code: 'expired' };
+        noteRt(o);
+        return { kind: 'expired', purpose: 'rt', code: 'expired', message: g('aux.rtLoginResult', surface, o) };
+      }
       return { kind: 'expired', message: g('case.7', surface) };
     }
 

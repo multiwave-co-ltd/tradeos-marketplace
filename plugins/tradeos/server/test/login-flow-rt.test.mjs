@@ -368,3 +368,104 @@ test('W1: mcp — RT key file written by another process but not in this process
   for (let i = 0; i < 50 && !s.outcomes.length; i += 1) await new Promise((r) => setTimeout(r, 10));
   assert.ok(s.upRt.apiKey, 'after the login this process has an RT key in memory');
 });
+
+// ---------------------------------------------------------------------------
+// 0.7.0 残差の是正（§5 #12 W2〜W5・plugin W2）
+// ---------------------------------------------------------------------------
+
+// 同じプロセスの tradeos_logout と同じ後始末（local-tools.js handleLogout）:
+// invalidate → BT / RT の鍵ファイルを消す → 両 upstream を resetKey。
+function logoutInProcess(s) {
+  s.tokenStore.invalidate();
+  for (const f of ['oidc-apikey', 'oidc-rt-apikey']) {
+    try { fs.unlinkSync(path.join(s.dir, f)); } catch { /* ENOENT ok */ }
+  }
+  s.upBd.apiKey = null;
+  s.upRt.apiKey = null;
+}
+
+test('残差 W2: a same-process logout while the RT stage waits -> not a BT "done"; the response says the login was cut by the logout', async () => {
+  let s = null;
+  s = setup({
+    rtReissue: () => {
+      logoutInProcess(s);
+      return { status: 201, api_key: 'rt-orphan', key_id: HEX('f') };
+    },
+  });
+  const res = await s.flow.enter({ surface: 'tty' });
+  assert.equal(res.kind, 'failed', 'a logout during the RT stage must not come back as BT done');
+  assert.equal(res.code, 'discarded');
+  assert.equal(res.reason, 'self');
+  assert.match(res.message, /ログアウトしました/);
+  assert.match(res.message, /リアルトレードの鍵の取得中にログアウト操作が検出されたため/);
+  assert.doesNotMatch(res.message, /ログインが完了しました/);
+  assert.doesNotMatch(res.message, /バックテストはこのまま使えます/);
+  assert.equal(exists(s.dir, 'oidc-apikey'), false);
+  assert.equal(exists(s.dir, 'oidc-rt-apikey'), false);
+  assert.equal(s.upBd.apiKey, null);
+  assert.equal(s.upRt.apiKey, null);
+  assert.equal(s.tokenStore.current(), null);
+});
+
+test('残差 W2: same, on the keep path (BT key kept, RT only) -> not "done" either', async () => {
+  let s = null;
+  s = setup({
+    btCached: 'bt-old-key',
+    rtList: () => { logoutInProcess(s); return []; },
+  });
+  const res = await s.flow.enter({ surface: 'tty' });
+  assert.equal(res.kind, 'failed');
+  assert.equal(res.code, 'discarded');
+  assert.equal(res.reason, 'self');
+  assert.doesNotMatch(res.message, /ログインが完了しました/);
+  assert.equal(s.upBd.apiKey, null, 'the kept BT key is not re-applied after the logout');
+});
+
+test('残差 W3: the RT discard record names the actual reason — self (this process logged out)', async () => {
+  let s = null;
+  s = setup({
+    rtReissue: () => {
+      logoutInProcess(s);
+      return { status: 201, api_key: 'rt-orphan', key_id: HEX('f') };
+    },
+  });
+  await s.flow.enter({ surface: 'tty' });
+  const km = JSON.parse(read(s.dir, 'oidc-rt-keymeta.json'));
+  assert.equal(km.key_id, HEX('f'));
+  assert.ok(km.discarded_at);
+  assert.equal(km.discard_reason, 'self');
+});
+
+test('残差 W3: the RT discard record names the actual reason — other (another process bumped the epoch)', async () => {
+  const s = setup({
+    rtReissue: (tok, body, ctx) => {
+      fs.writeFileSync(path.join(ctx.dir, 'oidc-epoch'), 'bumped-by-another-process');
+      return { status: 201, api_key: 'rt-orphan', key_id: HEX('f') };
+    },
+  });
+  const res = await s.flow.enter({ surface: 'tty' });
+  assert.equal(res.kind, 'done', 'another process\'s logout stays an RT-only failure (D-9 ③)');
+  const km = JSON.parse(read(s.dir, 'oidc-rt-keymeta.json'));
+  assert.equal(km.discard_reason, 'other');
+});
+
+test('plugin 残差 W2: the RT choice expires while waiting for the number -> the RT expiry wording (BT stays done), not the generic case.7', async () => {
+  const clock = makeClock();
+  const keys = [
+    { key_id: HEX('1'), label: 'pc-a', created_at: '2026-09-01T00:00:00Z', last_used_at: null },
+    { key_id: HEX('2'), label: 'pc-b', created_at: '2026-09-02T00:00:00Z', last_used_at: null },
+  ];
+  const s = setup({ clock, rtList: () => keys });
+  const first = await s.flow.enter({ surface: 'tty' });
+  assert.equal(first.kind, 'done');
+  assert.equal(first.rt.status, 'await_replace');
+  clock.advance(10 * 60_000); // past the attempt deadline (<= 300s)
+  const late = await s.flow.enter({ surface: 'tty', replace_key_id: HEX('1'), confirm: true });
+  assert.equal(late.purpose, 'rt');
+  assert.equal(late.code, 'expired');
+  assert.match(late.message, /ログインの有効期限が切れたため、リアルトレードの鍵を取得できませんでした/);
+  assert.match(late.message, /バックテストはこのまま使えます/);
+  assert.equal(s.calls.reissueRtKey.length, 0);
+  assert.deepEqual(s.outcomes.at(-1), { status: 'failed', code: 'expired' });
+  assert.equal(read(s.dir, 'oidc-apikey'), 'bt-new-key', 'BT stays done');
+});

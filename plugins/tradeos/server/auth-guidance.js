@@ -466,7 +466,7 @@ const AUX_TEXT = {
       case 'unauthorized':
         return `リアルトレードの鍵が無効になりました。もう一度 ${relogin}すると RT の鍵を取得し直します。`;
       case 'reissue_uncertain':
-        return 'リアルトレードの鍵の取得に失敗しました。サーバー側で鍵が発行されている可能性があります。次回ログイン時に置き換えます。';
+        return 'リアルトレードの鍵の取得に失敗しました。サーバー側で鍵が発行されている可能性があります。鍵が上限に達したときは、次回ログイン時に使っていない鍵を選んで外せます。';
       case 'clear_failed':
         return 'リアルトレードの鍵ファイルを削除できませんでした。`~/.tradeos/oidc-rt-apikey` を手動で削除してください。';
       default:

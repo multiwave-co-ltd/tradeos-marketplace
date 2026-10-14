@@ -254,3 +254,72 @@ test('W1: an RT 401 within the grace window of a just-issued RT key keeps the ke
     assert.match(call.result.content[0].text, /接続確認中です/);
   });
 });
+
+// 残差 W4: two rt_ calls in flight with the same key K. The first 401 finds a
+// newer key K2 on disk and retries with it (K2 is now applied in memory). The
+// on-disk file is then removed, so the second (late) 401 for K gets 'clear' —
+// but CAS sees that K is no longer the applied key and deletes nothing. That
+// late 401 must not be recorded as an RT 'unauthorized' failure.
+test('残差 W4: a late RT 401 whose CAS clears nothing is not recorded as unauthorized', async () => {
+  const home = makeHome({ rtKey: 'rt-key-old' });
+  const rtFile = path.join(home, '.tradeos', 'oidc-rt-apikey');
+  const held = new Map(); // auth -> res, for the first two calls
+  let releaseSecond = null;
+  await withRtServer((msg, res) => {
+    if (msg.method !== 'tools/call') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} })); return; }
+    const okReply = () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: 'ok' }] } }));
+    };
+    if (msg.id === 20 && held.has('first-sent')) {
+      // the retry of #20 with the newer key: remove the file, then let #21's 401 go
+      writeFileSync(rtFile, '');
+      releaseSecond();
+      setTimeout(okReply, 150);
+      return;
+    }
+    if (msg.id === 20) { held.set('first-sent', true); held.set(20, res); }
+    if (msg.id === 21) { held.set(21, res); releaseSecond = () => { const r = held.get(21); r.writeHead(401); r.end('nope'); }; }
+    if (held.has(20) && held.has(21) && !held.has('released-first')) {
+      held.set('released-first', true);
+      writeFileSync(rtFile, 'rt-key-newer');
+      const r = held.get(20);
+      r.writeHead(401);
+      r.end('nope');
+    }
+  }, async ({ port }) => {
+    const replies = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [INDEX], {
+        env: { ...CLEAN_ENV, HOME: home, TRADEOS_RT_MCP_URL: `http://127.0.0.1:${port}/mcp` },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      let out = '';
+      let err = '';
+      const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`timed out\n${out}\n${err}`)); }, 15_000);
+      const parsed = () => out.split('\n').filter(Boolean).map((l) => JSON.parse(l));
+      let stage = 0;
+      child.stdout.on('data', (d) => {
+        out += d;
+        const ids = new Set(parsed().map((r) => r.id));
+        if (stage === 0 && ids.has(1)) {
+          stage = 1;
+          child.stdin.write(`${JSON.stringify(rtCall(20))}\n${JSON.stringify(rtCall(21))}\n`);
+        } else if (stage === 1 && ids.has(20) && ids.has(21)) {
+          stage = 2;
+          child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 22, method: 'tools/call', params: { name: 'tradeos_auth_status', arguments: {} } })}\n`);
+        } else if (stage === 2 && ids.has(22)) {
+          clearTimeout(timer);
+          child.kill('SIGTERM');
+          resolve(parsed());
+        }
+      });
+      child.stderr.on('data', (d) => { err += d; });
+      child.on('error', reject);
+      child.stdin.write(`${JSON.stringify(INITIALIZE)}\n`);
+    });
+    const first = replies.find((r) => r.id === 20);
+    assert.equal(first.result.content[0].text, 'ok', 'the first call succeeded with the newer key');
+    const status = replies.find((r) => r.id === 22).result.content[0].text;
+    assert.doesNotMatch(status, /rt_last_failure=/, `no RT failure recorded:\n${status}`);
+  });
+});
