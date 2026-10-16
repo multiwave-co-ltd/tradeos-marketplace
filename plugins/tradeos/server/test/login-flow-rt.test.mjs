@@ -152,6 +152,8 @@ for (const [label, where, err, code, re] of [
   ['409 rekeying', 'list', apiError(409, 'rekeying'), 'rekeying', /差し替え手続き中/],
   ['409 account_disabled', 'reissue', apiError(409, 'account_disabled'), 'account_disabled', /口座の切り替え/],
   ['429 rate_limited', 'reissue', apiError(429, 'rate_limited', { retryAfterSec: 120 }), 'rate_limited', /約2分後/],
+  ['403 legal_consent_required', 'reissue', apiError(403, 'legal_consent_required'), 'legal_consent_required', /https:\/\/tradeos\.tokyo\/consent で同意/],
+  ['503 legal_consent_unavailable', 'reissue', apiError(503, 'legal_consent_unavailable'), 'legal_consent_unavailable', /一時的に確認できません/],
   ['400 key_id_required', 'reissue', apiError(400, 'key_id_required'), 'key_state_changed', /鍵の状態が変わりました/],
   ['500 on POST', 'reissue', apiError(500, undefined), 'reissue_uncertain', /発行されている可能性/],
 ]) {

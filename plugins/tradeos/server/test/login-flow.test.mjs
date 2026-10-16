@@ -1869,3 +1869,21 @@ describe('markClearFailed (logout ⑮ keymeta write)', () => {
     assert.equal(after.clear_failed_at, '2026-09-11T00:00:00.000Z');
   });
 });
+
+// 利用規約への同意: 403 legal_consent_required / 503 legal_consent_unavailable は case.8 の variant（再試行しない）。
+for (const [status, code] of [[403, 'legal_consent_required'], [503, 'legal_consent_unavailable']]) {
+  test(`LC: provision-bt ${status} ${code} ends failed with case.8 variant ${code}, no retry`, async () => {
+    const { flow, tradeosApi } = setupFlow({
+      apiOverrides: {
+        provisionBt: async () => { const e = new Error('x'); e.status = status; e.code = code; throw e; },
+      },
+    });
+    await flow.enter({ surface: 'mcp' });
+    const res = await flow.enter({ surface: 'tty', confirm: true });
+    assert.equal(res.kind, 'failed');
+    assert.equal(res.code, code);
+    assert.match(res.message, new RegExp(`case\\.8\\|tty\\|\\{"variant":"${code}"\\}`));
+    assert.equal(tradeosApi._calls.provisionBt.length, 1);
+    assert.equal(tradeosApi._calls.listKeys.length, 0);
+  });
+}

@@ -132,6 +132,13 @@ const CASE_TEXT = {
     if (params.variant === 'account_disabled') {
       return '口座の切り替えが完了している可能性があります。もう一度ログインしてください。解決しない場合は MultiWave へご連絡ください。';
     }
+    // 利用規約への同意（case.8 の variant — 32 計数を増やさない）。503 は URL を出さない。
+    if (params.variant === 'legal_consent_required') {
+      return '利用規約とプライバシーポリシーへの同意が必要です。https://tradeos.tokyo/consent で同意してから、もう一度ログインしてください。';
+    }
+    if (params.variant === 'legal_consent_unavailable') {
+      return '一時的に確認できません。しばらくしてからもう一度ログインしてください。';
+    }
     return '現在この操作は利用できません。しばらくしてから再度お試しください。';
   },
 
@@ -441,6 +448,10 @@ const AUX_TEXT = {
         return 'ご契約が有効でないため、リアルトレードの鍵を発行できません。';
       case 'email_not_verified':
         return 'メール確認が済むまでリアルトレードは利用できません。';
+      case 'legal_consent_required':
+        return '利用規約とプライバシーポリシーへの同意が必要です。https://tradeos.tokyo/consent で同意してから、もう一度ログインしてください。';
+      case 'legal_consent_unavailable':
+        return '一時的に確認できません。しばらくしてからもう一度ログインしてください。';
       case 'rekeying':
         return 'リアルトレードの鍵の差し替え手続き中のため、完了までお待ちください。';
       case 'account_disabled':

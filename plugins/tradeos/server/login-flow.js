@@ -515,6 +515,12 @@ export function createLoginFlow(deps) {
     if (status === 403 && code === 'email_not_verified') {
       return { kind: 'failed', code: 'email_not_verified', message: g('case.5', surface) };
     }
+    if (status === 403 && code === 'legal_consent_required') {
+      return { kind: 'failed', code: 'legal_consent_required', message: g('case.8', surface, { variant: 'legal_consent_required' }) };
+    }
+    if (status === 503 && code === 'legal_consent_unavailable') {
+      return { kind: 'failed', code: 'legal_consent_unavailable', message: g('case.8', surface, { variant: 'legal_consent_unavailable' }) };
+    }
     if (status === 409 && code === 'link_required') {
       return { kind: 'failed', code: 'link_required', message: g('case.6', surface) };
     }
@@ -544,6 +550,16 @@ export function createLoginFlow(deps) {
       tokenStore.discardToken(attempt);
       tokenStore.endAttempt(attempt);
       return { kind: 'failed', code: 'email_not_verified', message: g('case.5', surface) };
+    }
+    if (status === 403 && code === 'legal_consent_required') {
+      tokenStore.discardToken(attempt);
+      tokenStore.endAttempt(attempt);
+      return { kind: 'failed', code: 'legal_consent_required', message: g('case.8', surface, { variant: 'legal_consent_required' }) };
+    }
+    if (status === 503 && code === 'legal_consent_unavailable') {
+      tokenStore.discardToken(attempt);
+      tokenStore.endAttempt(attempt);
+      return { kind: 'failed', code: 'legal_consent_unavailable', message: g('case.8', surface, { variant: 'legal_consent_unavailable' }) };
     }
     if (status === 409 && code === 'rekeying') {
       tokenStore.discardToken(attempt);
@@ -617,6 +633,8 @@ export function createLoginFlow(deps) {
     'rekeying',
     'account_disabled',
     'rate_limited',
+    'legal_consent_required',
+    'legal_consent_unavailable',
   ]);
 
   function rtFailureCode(e, phase) {

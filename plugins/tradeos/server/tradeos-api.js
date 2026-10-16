@@ -393,6 +393,9 @@ export const KNOWN_API_ERROR_CODES = new Set([
   // stderr `detail` (never to the user for a 403 — W-N2).
   'entitlement_inactive',
   'backend_not_linkable',
+  // 利用規約への同意（tradeosapi LegalConsentInterceptor: 403 required / 503 unavailable）。
+  'legal_consent_required',
+  'legal_consent_unavailable',
 ]);
 
 /**

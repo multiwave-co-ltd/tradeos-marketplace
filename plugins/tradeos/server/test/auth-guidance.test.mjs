@@ -327,3 +327,18 @@ test('W26: aux.awaitReplaceGrace tells tty to re-run `--setup`, and mcp to resen
   assert.match(mcp, /tradeos_login/);
   assert.match(mcp, /replace_key_id/);
 });
+
+// 利用規約への同意: case.8 の variant（キーは増やさない）。503 は URL を出さない。
+test('LC: case.8 legal_consent_required shows the consent URL', () => {
+  for (const surface of ['mcp', 'tty']) {
+    assert.equal(guidance('case.8', surface, { variant: 'legal_consent_required' }), '利用規約とプライバシーポリシーへの同意が必要です。https://tradeos.tokyo/consent で同意してから、もう一度ログインしてください。');
+  }
+});
+
+test('LC: case.8 legal_consent_unavailable has no consent URL', () => {
+  for (const surface of ['mcp', 'tty']) {
+    const t = guidance('case.8', surface, { variant: 'legal_consent_unavailable' });
+    assert.equal(t, '一時的に確認できません。しばらくしてからもう一度ログインしてください。');
+    assert.doesNotMatch(t, /https?:/);
+  }
+});
