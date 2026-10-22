@@ -236,7 +236,16 @@ export function createOidcClient({ issuer, rejectUnauthorized = true, userAgent,
     if (!d.device_authorization_endpoint) {
       throw oidcError('TRANSPORT', 'issuer does not advertise a device_authorization_endpoint');
     }
-    const body = new URLSearchParams({ client_id: CLIENT_ID, scope: SCOPE }).toString();
+    // Keycloak 26 enforces the client's PKCE attribute on the device
+    // authorization endpoint too, so send an S256 challenge (RFC 7636) and hand
+    // the verifier back for pollDevice(). The verifier is a secret: never log it.
+    const code_verifier = genCodeVerifier();
+    const body = new URLSearchParams({
+      client_id: CLIENT_ID,
+      scope: SCOPE,
+      code_challenge: codeChallengeS256(code_verifier),
+      code_challenge_method: 'S256',
+    }).toString();
     const res = await postForm(d.device_authorization_endpoint, body);
     if (res.status < 200 || res.status >= 300 || !res.json) {
       const code = res.json && res.json.error;
@@ -256,11 +265,12 @@ export function createOidcClient({ issuer, rejectUnauthorized = true, userAgent,
       verification_uri_complete: sameHost(res.json.verification_uri_complete),
       expires_in: res.json.expires_in,
       interval: res.json.interval,
+      code_verifier,
     };
   }
 
   async function pollDevice({
-    device_code, interval, expires_in, shouldContinue, sleep = defaultSleep, now = Date.now,
+    device_code, code_verifier, interval, expires_in, shouldContinue, sleep = defaultSleep, now = Date.now,
   } = {}) {
     const d = await ensureDiscovery();
     let currentInterval = Number(interval) > 0 ? Number(interval) : 5;
@@ -278,11 +288,13 @@ export function createOidcClient({ issuer, rejectUnauthorized = true, userAgent,
       if (shouldContinue && !shouldContinue()) throw oidcError('ABORTED', 'login was aborted');
       if (deadline != null && now() >= deadline) throw oidcError('EXPIRED_TOKEN', 'device code expired');
 
-      const body = new URLSearchParams({
+      const params = {
         grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
         device_code,
         client_id: CLIENT_ID,
-      }).toString();
+      };
+      if (code_verifier) params.code_verifier = code_verifier;
+      const body = new URLSearchParams(params).toString();
       const res = await postForm(d.token_endpoint, body);
 
       if (res.status >= 200 && res.status < 300 && res.json) {

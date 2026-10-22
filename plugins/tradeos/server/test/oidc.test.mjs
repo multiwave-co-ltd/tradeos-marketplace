@@ -264,6 +264,32 @@ test('O-6: verification_uri with a host that does not match the issuer is not sh
   }
 });
 
+// ---------------------------------------------------------------- O-6b ----
+
+test('O-6b: device flow sends PKCE S256 challenge and polls with the matching verifier (Keycloak 26 enforces PKCE on the device endpoint)', async () => {
+  let deviceBody = null;
+  let tokenBody = null;
+  const idp = await startRouterIdp({
+    onDevice: (res, { body, issuer }) => {
+      deviceBody = new URLSearchParams(body);
+      sendJson(res, 200, { device_code: 'DC-1', user_code: 'ABCD-EFGH', verification_uri: `${issuer}/device/verify`, expires_in: 600, interval: 1 });
+    },
+    onToken: (res, { body }) => { tokenBody = new URLSearchParams(body); sendJson(res, 200, fakeTokenResponse()); },
+  });
+  try {
+    const client = newClient(idp.issuer);
+    const started = await client.startDevice();
+    assert.equal(deviceBody.get('code_challenge_method'), 'S256');
+    assert.ok(deviceBody.get('code_challenge'));
+    assert.ok(started.code_verifier, 'verifier must be returned to the caller');
+    await client.pollDevice({ device_code: started.device_code, code_verifier: started.code_verifier, interval: 1, sleep: () => Promise.resolve() });
+    assert.equal(tokenBody.get('code_verifier'), started.code_verifier);
+    assert.equal(deviceBody.get('code_challenge'), createHash('sha256').update(tokenBody.get('code_verifier')).digest('base64url'));
+  } finally {
+    await idp.close();
+  }
+});
+
 // ------------------------------------------------------------------ O-7 ----
 
 test('O-7: browser-flow listener binds literal 127.0.0.1, not the IPv6 loopback', async () => {

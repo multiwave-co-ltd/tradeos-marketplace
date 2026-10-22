@@ -1206,6 +1206,48 @@ test('browser flow falls back to device after 60s / failed launch and returns st
   assert.match(res.message, new RegExp(res.userCode));
 });
 
+// L1: Keycloak 26 requires PKCE on the device endpoint, so startDevice() returns
+// a code_verifier that login-flow MUST forward to pollDevice() on BOTH device paths.
+const DEVICE_VERIFIER_SENTINEL = 'sentinel-verifier-L1';
+function verifierOverrides(seen) {
+  return {
+    startDevice: () => ({
+      device_code: 'dc-l1', user_code: 'L1CD-0001', verification_uri: 'https://example.test/device',
+      expires_in: 600, interval: 5, code_verifier: DEVICE_VERIFIER_SENTINEL,
+    }),
+    pollDevice: async (args) => {
+      seen.push(args.code_verifier);
+      return { access_token: 't', expires_in: 300, sub: 'sub-1', email: 'a@b.c' };
+    },
+  };
+}
+
+test('L1: direct device flow forwards startDevice().code_verifier to pollDevice()', async () => {
+  const seen = [];
+  const { flow } = setupFlow({ oidcOverrides: verifierOverrides(seen) });
+  await flow.enter({ surface: 'tty' });
+  const res = await flow.enter({ surface: 'tty', confirm: true });
+  assert.equal(res.kind, 'done');
+  assert.deepEqual(seen, [DEVICE_VERIFIER_SENTINEL]);
+});
+
+test('L1: browser->device fallback forwards startDevice().code_verifier to pollDevice()', async () => {
+  const seen = [];
+  const { flow } = setupFlow({
+    flow: 'browser',
+    oidcOverrides: {
+      ...verifierOverrides(seen),
+      startBrowser: () => ({ authUrl: 'https://idp/authorize', waitForToken: async () => null, close: () => {} }),
+      launchBrowser: () => true,
+    },
+  });
+  await flow.enter({ surface: 'mcp' });
+  const res = await flow.enter({ surface: 'mcp', wait: true, confirm: true });
+  assert.equal(res.kind, 'started');
+  await new Promise((r) => setTimeout(r, 40)); // background fallback poll
+  assert.deepEqual(seen, [DEVICE_VERIFIER_SENTINEL]);
+});
+
 // ---------------------------------------------------------------------------
 // R-W6 (impl Phase B Round 1): `started` results must carry a `message`, and
 // when oidc.js's R-M1 guard discards `verificationUri` (device-authorization

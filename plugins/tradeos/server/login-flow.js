@@ -1260,6 +1260,7 @@ export function createLoginFlow(deps) {
       try {
         const tok = await oidc.pollDevice({
           device_code: d.device_code,
+          code_verifier: d.code_verifier,
           interval: d.interval,
           expires_in: d.expires_in,
           // 🔴 R-H1: was `() => true` — a logout during device polling was
@@ -1374,6 +1375,7 @@ export function createLoginFlow(deps) {
       try {
         const tok2 = await oidc.pollDevice({
           device_code: d.device_code,
+          code_verifier: d.code_verifier,
           interval: d.interval,
           expires_in: d.expires_in,
           // 🔴 R-H1: was `() => true`.
