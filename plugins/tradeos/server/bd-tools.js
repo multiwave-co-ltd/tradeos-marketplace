@@ -1158,7 +1158,7 @@ export const BD_TOOLS_FALLBACK = [
   },
   {
     "name": "tradeos_help",
-    "description": "TradeOS の使い方・できることを案内します。ユーザーがヘルプ/使い方/何ができるか尋ねたら呼んでください。Show a lightweight in-chat guide to TradeOS features (strategy creation via AI-Strategist first, then backtest, basket editing, strategy library, strategy improvement; live trading is planned).",
+    "description": "TradeOS の使い方・できることを案内します。ユーザーがヘルプ/使い方/何ができるか尋ねたら呼んでください。Show a lightweight in-chat guide to TradeOS features (strategy creation via AI-Strategist first, then backtest, basket editing, strategy library, strategy improvement; live trading (status and operations) is available).",
     "inputSchema": {
       "type": "object",
       "properties": {

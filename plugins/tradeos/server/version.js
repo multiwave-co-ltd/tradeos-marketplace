@@ -7,8 +7,10 @@
 //   - marketplace plugin    (Claude Code / `/tradeos-setup`) → PLUGIN_VERSION
 //
 // This is ⚠️ U-1's resolution from impl-blueprint.md §0: since spec §5 #2g
-// only pins `.mcpb` at 0.6.0 (0.7.0 since spec v0.62 §5 #12 — OIDC でも RT) and
-// D-12 separately pins the plugin at 0.3.0 (0.4.0 since spec v0.63 §5 #12 — plugin も OIDC で RT),
+// only pins `.mcpb` at 0.6.0 (0.7.0 since spec v0.62 §5 #12 — OIDC でも RT; 0.8.0 since
+// 2026-11-28 Aro — RT の書き込み用 MCP を 3 本目の上流に) and
+// D-12 separately pins the plugin at 0.3.0 (0.4.0 since spec v0.63 §5 #12 — plugin も OIDC で RT;
+// 0.5.0 with the same RT write upstream),
 // this module carries both constants rather than picking one. The consuming
 // `index.js` (G5, not this module — this module does not read env or argv)
 // imports whichever constant is "its" version directly (VERSION for
@@ -27,7 +29,7 @@
 // distribution's own effective version — never a hardcoded literal.
 
 /** Effective version for the `.mcpb` (Claude Desktop) distribution. */
-export const VERSION = '0.7.0';
+export const VERSION = '0.8.0';
 
 /** Effective version for the marketplace plugin (Claude Code) distribution. */
-export const PLUGIN_VERSION = '0.4.0';
+export const PLUGIN_VERSION = '0.5.0';

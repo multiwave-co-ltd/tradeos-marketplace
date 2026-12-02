@@ -578,7 +578,8 @@ export const GUIDANCE_KEYS = [
  * ため manifest 側を手で書き換えない。
  */
 export const MANIFEST_DESCRIPTION =
-  'TradeOS — AIStrategist で戦略ファイルを作り、iTRADE バックテストで検証・改良するまでを Claude Desktop から行うクライアント'
+  'TradeOS — AIStrategist で戦略ファイルを作り、iTRADE バックテストで検証・改良し、リアルトレードの状況確認と取引の操作'
+  + '（緊急停止・注文の取消・手仕舞い・資金の調整・バスケットの本番送信など）までを Claude Desktop から行うクライアント'
   + '（TradeOS ログインで開始。従来のユーザー名/パスワード設定も引き続き利用できます）';
 
 const ALL_TABLES = { ...CASE_TEXT, ...ENTRY_TEXT, ...BLOCK_TEXT, ...PLACEHOLDER_TEXT };

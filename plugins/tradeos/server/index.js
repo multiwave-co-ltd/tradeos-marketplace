@@ -25,8 +25,10 @@
 // `test/shared-cmp.test.mjs`. Never hand-edit them here; copy over the
 // `.mcpb` originals instead.
 //
-// Phase C (multiplexer): fronts TWO upstreams behind a single stdio server —
-// BD (backtest, bd01) and RT (realtrade read-only, rt01). A single process
+// Phase C (multiplexer): fronts THREE upstreams behind a single stdio server —
+// BD (backtest), RT (realtrade read) and, since 0.8.0, RT-RW (realtrade write:
+// stop / cancel / close / resume / money / enable / basket transfer / SIM・FWD
+// variants — `/mcp/jp-rw`). A single process
 // with one `command` line cannot register two MCP servers, so multiplexing
 // has to live here. See design spec §5.2 and
 // docs/proposals/tradeos-mcpb-rt-multiplexer-spec.md.
@@ -37,6 +39,9 @@
 //                                              to RT on first RT use)
 //   tools/list                              -> fan out to BD + RT, merge,
 //                                              always add the 3 local tools
+//   tools/call for a write tool (rt-rw.js)  -> RT-RW (0.8.0; checked BEFORE the
+//                                              "rt_" prefix rule — write tools
+//                                              share the prefix)
 //   tools/call with a name starting "rt_"   -> RT
 //   tools/call for a local tool             -> handled here (never forwarded)
 //   everything else                         -> BD (fail-safe default)
@@ -52,9 +57,10 @@
 // for instance, comes from `provider.on401()` and is only *executed* here.
 //
 // 🔴 The key minted for RT carries scope='rt', which under the single-scope ADR
-// is the ONE RT scope covering read + all mutation. Today it is read-only purely
-// because the deployed WAR exposes only read tools. See spec §1.1 / §7.2 for the
-// release procedure that must accompany the mutation WAR.
+// is the ONE RT scope covering read + all mutation. 0.8.0 reuses that same key
+// for RT-RW (no second key, no second cache file): RT-RW is a *follower* of
+// the RT key — it never mints, never deletes, and a 401 from RT-RW never
+// touches the RT key (an RT-RW problem must not cost the user RT read).
 
 import { createInterface } from 'node:readline';
 import { Writable } from 'node:stream';
@@ -71,6 +77,8 @@ import {
 } from 'node:fs';
 
 import { RT_TOOLS_FALLBACK, RT_TOOL_PREFIX } from './rt-tools.js';
+import { isRwToolName, filterRwCollisions, rewriteEntitlementDenial, rwToolErrorText } from './rt-rw.js';
+import { RT_RW_TOOL_NAMES } from './rt-rw-tools.js';
 import {
   BD_TOOLS_FALLBACK,
   BD_INSTRUCTIONS_FALLBACK,
@@ -307,6 +315,8 @@ function readMcpUrlOverride(envName) {
 
 const bdMcpUrlOverride = readMcpUrlOverride('TRADEOS_BD_MCP_URL');
 const rtMcpUrlOverride = readMcpUrlOverride('TRADEOS_RT_MCP_URL');
+// 0.8.0: the write upstream. Same validation (loopback only, OIDC only).
+const rtRwMcpUrlOverride = readMcpUrlOverride('TRADEOS_RT_RW_MCP_URL');
 
 // --- D-15: MCP endpoints ---------------------------------------------------
 // OIDC モードの既定は新 MCP。🔴 legacy は旧 URL のまま（従来方式の鍵の送り先を
@@ -315,6 +325,11 @@ const LEGACY_BD_MCP_URL = 'https://bd01.atrasweb.com/atras.product.atrasbtmcp/mc
 const LEGACY_RT_MCP_URL = 'https://rt01.atrasweb.com/atras.product.atrasrtmcp/mcp';
 const OIDC_BD_MCP_URL = 'https://bd.tradeos.tokyo/mcp/jp';
 const OIDC_RT_MCP_URL = 'https://rt.tradeos.tokyo/mcp/jp';
+// 0.8.0: RT の書き込み用 MCP（tradeosjprtrw）。🔴 TradeOS ログイン（OIDC）だけで
+// 使う。従来方式の鍵の送り先は旧ホストのまま変えない（D-15）— 旧ホストに書き込み用の
+// 入口は無いので、従来方式では書き込みのツールを出さず、呼ばれたら案内を返す。
+const RT_RW_MCP_URL = 'https://rt.tradeos.tokyo/mcp/jp-rw';
+const RT_RW_ENABLED = IS_OIDC;
 
 // --- Upstreams -------------------------------------------------------------
 // Everything that used to be a module-scope singleton (url / apiKey / sessionId
@@ -346,6 +361,19 @@ const UPSTREAMS = {
     connectMs: 10_000,
     totalMs: 30_000,
   },
+  // 0.8.0: RT write. 🔴 `followsKeyOf: 'rt'` — no provider of its own; the key
+  // is always the RT key (see ensureApiKey / the 401 branch of sendTo).
+  // totalMs is long on purpose: a write that is still running server-side must
+  // not be reported as a failure the user then retries (basket transfer goes
+  // through the server's slow-command lane).
+  rtrw: {
+    id: 'rtrw',
+    label: 'RT-RW',
+    mcpUrl: RT_RW_MCP_URL,
+    followsKeyOf: 'rt',
+    connectMs: 10_000,
+    totalMs: 120_000,
+  },
 };
 
 // 🔴 A-90: substitute BEFORE the derive loop. Rewriting `mcpUrl` afterwards
@@ -353,6 +381,7 @@ const UPSTREAMS = {
 // showed the override — a false green.
 if (bdMcpUrlOverride) UPSTREAMS.bd.mcpUrl = bdMcpUrlOverride.href;
 if (rtMcpUrlOverride) UPSTREAMS.rt.mcpUrl = rtMcpUrlOverride.href;
+if (rtRwMcpUrlOverride) UPSTREAMS.rtrw.mcpUrl = rtRwMcpUrlOverride.href;
 
 for (const up of Object.values(UPSTREAMS)) {
   const u = new URL(up.mcpUrl);
@@ -674,11 +703,19 @@ const envInfo = {
       protocol: rtMcpUrlOverride.protocol,
     }
     : null,
+  rtRwMcpUrlOverride: rtRwMcpUrlOverride
+    ? {
+      host: rtRwMcpUrlOverride.hostname,
+      port: rtRwMcpUrlOverride.port,
+      protocol: rtRwMcpUrlOverride.protocol,
+    }
+    : null,
 };
 
 // --- Key access ------------------------------------------------------------
 
 async function ensureApiKey(up) {
+  if (up.followsKeyOf) return ensureFollowerKey(up);
   if (up.apiKey) return up.apiKey;
   const provider = providers[up.id];
   const hadKey = provider.readCached();
@@ -698,6 +735,30 @@ async function ensureApiKey(up) {
     }
     throw new UpstreamError(kind, err.message);
   }
+}
+
+// 0.8.0: RT-RW follows the RT key. The leader's key is re-read on every call
+// (in-memory first, then its cache file) so a logout / an RT 401 that removed
+// the RT key also stops RT-RW immediately, and a rotated RT key is picked up
+// (with a fresh RT-RW session — the old one was opened under the old key).
+async function ensureFollowerKey(up) {
+  const leader = UPSTREAMS[up.followsKeyOf];
+  let key = leader.apiKey || providers[leader.id].readCached();
+  if (!key) {
+    up.apiKey = null;
+    up.sessionId = null;
+    up.initialized = false;
+    // legacy: mints the RT key (rtGate applies). OIDC: throws AUTH_REQUIRED.
+    key = await ensureApiKey(leader);
+  }
+  if (key !== up.apiKey) {
+    if (up.apiKey) {
+      up.sessionId = null;
+      up.initialized = false;
+    }
+    up.apiKey = key;
+  }
+  return key;
 }
 
 // --- Session recovery ------------------------------------------------------
@@ -885,6 +946,18 @@ function sendTo(up, msg, opts = {}) {
         // not awaited, so two requests can be in flight; comparing against
         // `up.apiKey` would let a late 401 from the OLD key delete the NEW
         // key file that a concurrent response just installed.
+        // 🔴 0.8.0: a 401 from RT-RW is RT-RW's own failure. It never deletes
+        // or resets the shared RT key (that would take RT read down with it);
+        // it only drops RT-RW's session so the next call starts over.
+        if (res.statusCode === 401 && up.followsKeyOf) {
+          res.resume();
+          up.apiKey = null;
+          up.sessionId = null;
+          up.initialized = false;
+          resolve({ status: 401, messages: [], failure: { kind: 'RW_UNAUTHORIZED', detail: `${up.label} HTTP 401` } });
+          return;
+        }
+
         if (res.statusCode === 401) {
           const provider = providers[up.id];
           const verdict = provider.on401({ sentKey: key });
@@ -1184,29 +1257,74 @@ async function handleToolsList(msg) {
       + `${bdTools.length ? 'advertising the static bundle' : 'continuing without BD tools'}\n`);
   }
 
-  let rtTools = [];
-  if (!rtUsable()) {
-    rtTools = fallbackToolsFor('RT_OIDC_NO_KEY', 'TradeOS login: no RT key yet');
-  } else {
-    try {
-      const rt = UPSTREAMS.rt;
-      await ensureUpstreamInit(rt);
-      const rtRes = await sendTo(rt, msg, { deadlineMs: FAN_OUT_DEADLINE_MS });
-      const rtReply = rtRes.messages.find((m) => m && m.id === msg.id && m.result);
-      if (rtReply) {
-        rtTools = rtReply.result.tools || [];
-      } else {
-        rtTools = fallbackToolsFor(rtFallbackKind(rtRes.failure?.kind), rtRes.failure?.detail);
-      }
-    } catch (err) {
-      rtTools = fallbackToolsFor(rtFallbackKind(errKind(err)), err.message);
-    }
+  // RT read and RT-RW are asked concurrently: each has its own deadline and
+  // its own failure handling, and neither can hold the other up.
+  const [rtTools, rwToolsRaw] = await Promise.all([rtToolsLeg(msg), rwToolsLeg(msg)]);
+
+  // 🔴 0.8.0: a write tool whose name collides with any other leg's tool is
+  // dropped (never shadows BD / RT read / local) and reported.
+  // The static BD bundle is included so an empty live BD list can not let a
+  // BD-named write tool through.
+  const otherLists = [rtTools, bdTools, BD_TOOLS_FALLBACK, localTools.LOCAL_TOOLS];
+  const { kept: keptRaw, collisions } = filterRwCollisions(rwToolsRaw, otherLists);
+  // W6b: also judge every name the write side is ROUTED by (learned + static),
+  // so a read-side name added later is blocked even when this round's write
+  // list failed.
+  const routed = [...rwLearnedNames, ...RT_RW_TOOL_NAMES].map((name) => ({ name }));
+  const { collisions: routedCollisions } = filterRwCollisions(routed, otherLists);
+  for (const n of [...collisions, ...routedCollisions]) { rwBlockedNames.add(n); rwLearnedNames.delete(n); }
+  const allCollisions = [...new Set([...collisions, ...routedCollisions])];
+  if (allCollisions.length) {
+    process.stderr.write(`${LOG} RT-RW tool name collision — dropped: ${allCollisions.join(', ')}\n`);
   }
+  // W6a: a name blocked in an earlier round is not listed from the write side.
+  const rwTools = keptRaw.filter((t) => !rwBlockedNames.has(t.name));
+  for (const t of rwTools) rwLearnedNames.add(t.name);
 
   // Order matters: later lists win on a duplicate name, so BD beats RT (the
   // pre-existing rule) and the local tools beat both (A-24).
-  const merged = mergeToolLists([rtTools, bdTools, localTools.LOCAL_TOOLS]);
+  const merged = mergeToolLists([rwTools, rtTools, bdTools, localTools.LOCAL_TOOLS]);
   emit({ jsonrpc: '2.0', id: msg.id, result: { ...bdResultBase, tools: merged } });
+}
+
+async function rtToolsLeg(msg) {
+  if (!rtUsable()) return fallbackToolsFor('RT_OIDC_NO_KEY', 'TradeOS login: no RT key yet');
+  try {
+    const rt = UPSTREAMS.rt;
+    await ensureUpstreamInit(rt);
+    const rtRes = await sendTo(rt, msg, { deadlineMs: FAN_OUT_DEADLINE_MS });
+    const rtReply = rtRes.messages.find((m) => m && m.id === msg.id && m.result);
+    if (rtReply) return rtReply.result.tools || [];
+    return fallbackToolsFor(rtFallbackKind(rtRes.failure?.kind), rtRes.failure?.detail);
+  } catch (err) {
+    return fallbackToolsFor(rtFallbackKind(errKind(err)), err.message);
+  }
+}
+
+// 0.8.0: names RT-RW has advertised in this process (routing for tools the
+// server adds after this client was built).
+const rwLearnedNames = new Set();
+// Names that collided with another leg: never routed to RT-RW (sticky).
+const rwBlockedNames = new Set(localTools.LOCAL_TOOL_NAMES);
+
+// 🔴 0.8.0: the write leg advertises ONLY what RT-RW itself returned. On any
+// failure (403 outside the allowlist / 401 / unreachable / no RT key) the
+// write tools are simply absent — there is no static fallback, so a user who
+// cannot write is not shown 15 tools that would all fail.
+async function rwToolsLeg(msg) {
+  if (!RT_RW_ENABLED || !rtUsable()) return [];
+  const rw = UPSTREAMS.rtrw;
+  try {
+    await ensureFollowerKey(rw);
+    await ensureUpstreamInit(rw, { deadlineMs: FAN_OUT_DEADLINE_MS });
+    const res = await sendTo(rw, msg, { deadlineMs: FAN_OUT_DEADLINE_MS });
+    const reply = res.messages.find((m) => m && m.id === msg.id && m.result);
+    if (reply) return reply.result.tools || [];
+    process.stderr.write(`${LOG} RT-RW unavailable [${res.failure?.kind || 'TRANSPORT'}]: ${res.failure?.detail || ''} — write tools omitted\n`);
+  } catch (err) {
+    process.stderr.write(`${LOG} RT-RW unavailable [${errKind(err)}]: ${err.message} — write tools omitted\n`);
+  }
+  return [];
 }
 
 // 🔴 0.7.0（W1）: in OIDC mode an AUTH_REQUIRED from the RT leg (the key was
@@ -1275,6 +1393,61 @@ function emitToolError(msg, kind, detail, reason) {
   });
 }
 
+// 0.8.0: every write-tool call produces exactly one response, like rt_*.
+// A reply that came back is handed through, except that an
+// entitlement_inactive refusal gets a text the user can act on.
+async function handleRwToolCall(msg) {
+  if (!RT_RW_ENABLED) {
+    emitRwToolError(msg, 'RW_LEGACY_MODE', 'legacy mode: RT-RW is TradeOS-login only');
+    return;
+  }
+  if (!rtUsable()) {
+    emitRwToolError(msg, 'RT_OIDC_NO_KEY', 'TradeOS login: no RT key yet');
+    return;
+  }
+  const rw = UPSTREAMS.rtrw;
+  // The session is opened BEFORE the tool call is sent, so a failure here
+  // means the operation was certainly not executed — say so (RW_UNREACHABLE),
+  // unlike a transport failure of the call itself, whose outcome is unknown.
+  try {
+    await ensureFollowerKey(rw);
+    await ensureUpstreamInit(rw);
+  } catch (err) {
+    const k = errKind(err);
+    emitRwToolError(msg, k === 'TRANSPORT' ? 'RW_UNREACHABLE' : k, err.message);
+    return;
+  }
+  try {
+    const res = await sendTo(rw, msg);
+    const reply = res.messages.find((m) => m && m.id === msg.id);
+    if (reply) {
+      for (const m of res.messages) emit(m && m.id === msg.id ? rewriteEntitlementDenial(m) : m);
+      return;
+    }
+    emitRwToolError(msg, res.failure?.kind, res.failure?.detail);
+  } catch (err) {
+    emitRwToolError(msg, errKind(err), err.message);
+  }
+}
+
+function emitRwToolError(msg, kind, detail) {
+  process.stderr.write(`${LOG} RT-RW tool call failed [${kind || 'TRANSPORT'}]: ${detail || ''}\n`);
+  emit({
+    jsonrpc: '2.0',
+    id: msg.id,
+    result: {
+      content: [{ type: 'text', text: rwToolErrorText(rtFallbackKind(kind), (k) => rtToolErrorText(k)) }],
+      isError: true,
+    },
+  });
+}
+
+function isRwToolCall(msg) {
+  return msg
+    && msg.method === 'tools/call'
+    && isRwToolName(msg.params?.name, rwLearnedNames, rwBlockedNames);
+}
+
 function isRtToolCall(msg) {
   return msg
     && msg.method === 'tools/call'
@@ -1290,6 +1463,18 @@ function skipsPreAwait(msg) {
   if (msg.method === 'initialize' || msg.method === 'notifications/initialized') return true;
   if (msg.method === 'tools/call' && localTools.LOCAL_TOOL_NAMES.includes(msg.params?.name)) return true;
   return false;
+}
+
+// 0.8.0: eager RT-RW session, best-effort. It waits for the RT key first
+// (legacy mints it in the RT eager init) instead of racing a second mint.
+function warmRw() {
+  if (!RT_RW_ENABLED) return;
+  const rt = UPSTREAMS.rt;
+  const after = rt.initPromise || Promise.resolve();
+  after.catch(() => {})
+    .then(() => ensureFollowerKey(UPSTREAMS.rtrw))
+    .then(() => ensureUpstreamInit(UPSTREAMS.rtrw))
+    .catch(() => { /* the next write-tool call / tools/list reports it */ });
 }
 
 // --- Interactive setup (plugin-only; D-4 / spec §5 #7 / impl-blueprint §7.14) --
@@ -1765,12 +1950,18 @@ if (SETUP_MODE) {
         // has been obtained, i.e. rtUsable() — W1 ③④).
         if (msg.method === 'notifications/initialized' && rtUsable()) {
           ensureUpstreamInit(UPSTREAMS.rt).catch(() => { /* reported by ensureApiKey */ });
+          warmRw();
         }
         return;
       }
 
       if (msg.method === 'tools/list' && msg.id !== undefined) {
         await handleToolsList(msg);
+        return;
+      }
+      // 🔴 0.8.0: write tools first — they share the "rt_" prefix.
+      if (isRwToolCall(msg)) {
+        await handleRwToolCall(msg);
         return;
       }
       if (isRtToolCall(msg)) {
@@ -1833,6 +2024,7 @@ if (SETUP_MODE) {
       // session.
       if (msg.method === 'notifications/initialized' && rtUsable()) {
         ensureUpstreamInit(UPSTREAMS.rt).catch(() => { /* reported by ensureApiKey */ });
+        warmRw();
       }
     } catch (err) {
       process.stderr.write(`Proxy error: ${err.message}\n`);
@@ -1858,6 +2050,11 @@ if (SETUP_MODE) {
   process.stderr.write(`${LOG} BD ${UPSTREAMS.bd.mcpUrl}${bdMcpUrlOverride ? ' (TRADEOS_BD_MCP_URL override)' : ''}\n`);
   process.stderr.write(`${LOG} RT ${UPSTREAMS.rt.mcpUrl}${rtMcpUrlOverride ? ' (TRADEOS_RT_MCP_URL override)' : ''}`
     + `${IS_OIDC && !rtUsable() ? ' (TradeOS ログイン: RT 鍵は未取得)' : ''}\n`);
+  if (RT_RW_ENABLED) {
+    process.stderr.write(`${LOG} RT-RW ${UPSTREAMS.rtrw.mcpUrl}${rtRwMcpUrlOverride ? ' (TRADEOS_RT_RW_MCP_URL override)' : ''} (RT の鍵を共用)\n`);
+  } else {
+    process.stderr.write(`${LOG} RT-RW off (従来方式では取引の操作は使えません)\n`);
+  }
 
   (async () => {
     // Warm the BD key at startup so bad credentials surface immediately rather

@@ -422,10 +422,10 @@ test('D-2: TRADEOS_OIDC_FLOW=browser is still honoured if explicitly set', async
   assert.match(err, /flow=browser/);
 });
 
-test('reports version=0.4.0 (PLUGIN_VERSION) in the startup banner, not the .mcpb VERSION', async () => {
+test('reports version=0.5.0 (PLUGIN_VERSION) in the startup banner, not the .mcpb VERSION', async () => {
   const home = makeHome();
   const { code, err } = await runWith({ home });
   assert.equal(code, 0, err);
-  assert.match(err, /tradeos-mcp-client\/0\.4\.0/);
-  assert.doesNotMatch(err, /tradeos-mcp-client\/0\.7\.0/);
+  assert.match(err, /tradeos-mcp-client\/0\.5\.0/);
+  assert.doesNotMatch(err, /tradeos-mcp-client\/0\.8\.0/);
 });

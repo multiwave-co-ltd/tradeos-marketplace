@@ -25,6 +25,7 @@ import { dirname, join } from 'node:path';
 import { PLUGIN_VERSION } from '../version.js';
 import { BD_TOOL_COUNT } from '../bd-tools.js';
 import { RT_TOOLS_FALLBACK } from '../rt-tools.js';
+import { RT_RW_TOOLS } from '../rt-rw-tools.js';
 import { LOCAL_TOOL_NAMES } from '../local-tools.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -94,4 +95,15 @@ test('local tool names are exactly the 3 auth tools', () => {
     [...LOCAL_TOOL_NAMES].sort(),
     ['tradeos_auth_status', 'tradeos_login', 'tradeos_logout'],
   );
+});
+
+// 0.5.0: the write leg (RT-RW) is 15 tools, so the full surface is 57 + 15 = 72,
+// and the plugin description must no longer say "参照まで" (read-only).
+test('0.5.0: RT-RW is 15 tools (57 + 15 = 72) and descriptions no longer claim read-only', () => {
+  assert.equal(RT_RW_TOOLS.length, 15);
+  assert.equal(BD_TOOL_COUNT + RT_TOOLS_FALLBACK.length + LOCAL_TOOL_NAMES.length + RT_RW_TOOLS.length, 72);
+  for (const d of [pluginJson.description, marketplaceJson.plugins[0].description]) {
+    assert.ok(!d.includes('参照まで'), d);
+    assert.ok(d.includes('取引の操作'), d);
+  }
 });
