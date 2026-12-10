@@ -402,7 +402,9 @@ test('N-W5: a known error code in a JSON 4xx body is appended to detail (status 
   const server = createServer((req, res) => {
     req.resume();
     req.on('end', () => {
-      res.writeHead(503, { 'Content-Type': 'application/json' });
+      // 0.8.2: 503 on `initialize` now means "unreachable" (answered from the
+      // local copy), so the detail-echo check uses 500, which still errors.
+      res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: { code: 'engine_unavailable', message: 'internal engine detail should not leak' } }));
     });
   });

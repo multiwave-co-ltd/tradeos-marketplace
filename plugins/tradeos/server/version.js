@@ -29,7 +29,7 @@
 // distribution's own effective version — never a hardcoded literal.
 
 /** Effective version for the `.mcpb` (Claude Desktop) distribution. */
-export const VERSION = '0.8.0';
+export const VERSION = '0.8.2';
 
 /** Effective version for the marketplace plugin (Claude Code) distribution. */
-export const PLUGIN_VERSION = '0.5.0';
+export const PLUGIN_VERSION = '0.5.1';

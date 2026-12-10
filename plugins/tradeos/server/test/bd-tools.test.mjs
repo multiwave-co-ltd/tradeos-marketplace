@@ -15,8 +15,8 @@ import {
   BD_SNAPSHOT_META,
 } from '../bd-tools.js';
 
-test('BD_TOOLS_FALLBACK has exactly 45 entries', () => {
-  assert.equal(BD_TOOLS_FALLBACK.length, 45);
+test('BD_TOOLS_FALLBACK has exactly 47 entries', () => {
+  assert.equal(BD_TOOLS_FALLBACK.length, 47);
 });
 
 test('every BD_TOOLS_FALLBACK entry is a structurally complete MCP Tool object', () => {
@@ -61,9 +61,9 @@ test('known multi-param tools keep real (non-empty) input schemas', () => {
   assert.equal(createBasket.inputSchema.properties.strategies.type, 'array');
 });
 
-test('BD_INSTRUCTIONS_FALLBACK is the captured 2,388-character instructions text', () => {
+test('BD_INSTRUCTIONS_FALLBACK is the BD instructions text (0.8.2: 2,558 characters)', () => {
   assert.equal(typeof BD_INSTRUCTIONS_FALLBACK, 'string');
-  assert.equal(BD_INSTRUCTIONS_FALLBACK.length, 2388);
+  assert.equal(BD_INSTRUCTIONS_FALLBACK.length, 2558);
   assert.match(BD_INSTRUCTIONS_FALLBACK, /iTRADE BUILDER/);
 });
 
@@ -82,4 +82,30 @@ test('BD_PROTOCOL_VERSION and BD_SNAPSHOT_META are present and well-formed', () 
   assert.ok(!Number.isNaN(Date.parse(BD_SNAPSHOT_META.capturedAt)));
   assert.equal(typeof BD_SNAPSHOT_META.serverVersion, 'string');
   assert.match(BD_SNAPSHOT_META.serverVersion, /atrasbt-mcp/);
+});
+
+// 0.8.2: the two tools added on the BD side, and the RT kind / OAuth wording.
+import { RT_TOOLS_FALLBACK } from '../rt-tools.js';
+
+test('0.8.2: list_library_strategies (limit/offset) and load_investment_maxims (scene enum) are in BD_TOOLS_FALLBACK', () => {
+  const byName = Object.fromEntries(BD_TOOLS_FALLBACK.map((t) => [t.name, t]));
+  assert.deepEqual(Object.keys(byName.list_library_strategies.inputSchema.properties).sort(), ['limit', 'offset']);
+  assert.equal(byName.load_investment_maxims.inputSchema.properties.scene.enum.length, 11);
+});
+
+test('0.8.2: the 4 RT list tools carry kind (and their sbid names the base name), no description says validity', () => {
+  const byName = Object.fromEntries(RT_TOOLS_FALLBACK.map((t) => [t.name, t]));
+  for (const n of ['rt_get_open_orders', 'rt_get_open_positions', 'rt_get_performance', 'rt_get_money']) {
+    assert.equal(byName[n].inputSchema.properties.kind.type, 'string', n);
+    assert.match(byName[n].inputSchema.properties.sbid.description, /#SIM/, n);
+    assert.match(byName[n].description, /kind=all/, n);
+  }
+  for (const t of RT_TOOLS_FALLBACK) {
+    assert.doesNotMatch(t.description, /validity|token validity/i, t.name);
+  }
+  assert.match(byName.rt_get_oauth_token_status.description, /lastAuthenticatedAt/);
+});
+
+test('0.8.2: BD_INSTRUCTIONS_FALLBACK carries the new BUILDER-is-a-product-name rule', () => {
+  assert.match(BD_INSTRUCTIONS_FALLBACK, /「iTRADE BUILDER」「BUILDER」はこのサービス（製品）の名前/);
 });

@@ -10,7 +10,7 @@
 <br/>
 
 [![Claude Code](https://img.shields.io/badge/Claude_Code-plugin-6C5CE7?style=for-the-badge)](https://code.claude.com/docs/en/plugins)
-[![Version](https://img.shields.io/badge/version-0.5.0-blue?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace)
+[![Version](https://img.shields.io/badge/version-0.5.1-blue?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace)
 [![Tools](https://img.shields.io/badge/MCP-45_BT_+_9_RT_+_3_auth_+_1_prompt-orange?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace/tree/main/plugins/tradeos)
 [![Platform](https://img.shields.io/badge/platform-macOS_·_Linux_·_Windows-informational?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace)
 [![License](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace/blob/main/LICENSE)
@@ -45,7 +45,7 @@ Claude Code のセッション内で:
 /plugin install tradeos@tradeos
 ```
 
-インストール後、新しいセッションで「**TradeOS にログイン**」と話しかけるだけです。パスワードの入力は不要で、表示されるリンクとコードでブラウザからログインすると、この端末専用の API キーが自動発行されます。ログインが完了すると **57 ツール（バックテスト 45 + リアルトレード参照 9 + 認証系 3）+ `atras_improvement_loop` プロンプトが利用可能**に（リアルトレードの取引操作をご利用いただける口座では、さらに操作の 15 ツールが加わり 72 ツール）。
+インストール後、新しいセッションで「**TradeOS にログイン**」と話しかけるだけです。パスワードの入力は不要で、表示されるリンクとコードでブラウザからログインすると、この端末専用の API キーが自動発行されます。ログインが完了すると **59 ツール（バックテスト 47 + リアルトレード参照 9 + 認証系 3）+ `atras_improvement_loop` プロンプトが利用可能**に（リアルトレードの取引操作をご利用いただける口座では、さらに操作の 15 ツールが加わり 74 ツール）。
 
 > 💡 まず試すなら「**TradeOS ヘルプ**」と話しかけてください。全体像と分野別の使い方がチャット内に表示されます。
 > 従来の iTRADE ユーザー名/パスワード方式を使いたい場合は、下記「🔐 認証」を参照してください。
@@ -103,7 +103,7 @@ node "$(find ~/.claude/plugins -path '*tradeos/server/index.js' | head -1)" --se
 
 ## 📦 含まれるもの
 
-- 🔌 **MCP サーバー `tradeos`** — 57 ツール（バックテスト 45 + リアルトレード参照 9 + 認証系 3。許可のある口座ではさらに取引操作 15）+ `atras_improvement_loop` プロンプト
+- 🔌 **MCP サーバー `tradeos`** — 59 ツール（バックテスト 47 + リアルトレード参照 9 + 認証系 3。許可のある口座ではさらに取引操作 15）+ `atras_improvement_loop` プロンプト
 - 🧠 **スキル `tradeos-help`** — Claude が TradeOS を正しく使うための知識
 - ⚙️ **コマンド `/tradeos-setup`** — 認証セットアップ支援
 
@@ -133,6 +133,7 @@ MCP プロキシは **Node.js 標準ライブラリのみ**で書かれ、依存
 
 | 版 | 内容 |
 |----|------|
+| 0.5.1 | バックテスト側に戦略ライブラリ一覧・投資の格言の読み込みを追加（59 ツール）・リアルトレードの参照にページ送り（limit / offset）と種別の絞り込み（real / SIM / FWD / all・既定は real）・OAuth の状態を「最後に承認した日時」で表示・バックテスト側に届かなくても起動時に「接続できない」と出さない |
 | 0.5.0 | **リアルトレードの取引操作に対応**（緊急停止・注文の取消・手仕舞い・資金の調整・バスケットの本番送信など 15 ツール。TradeOS ログインで、許可のある口座のみ） |
 | 0.4.0 | **TradeOS ログインでもリアルトレードを利用可能**（ログイン時にリアルトレードの鍵も取得）・**新しい接続先**（TradeOS ログイン時はバックテスト・リアルトレードとも新しいサーバーへ接続。従来方式の接続先は変わりません） |
 | 0.3.0 | TradeOS ログイン（パスワード不要）を既定の認証方式に |

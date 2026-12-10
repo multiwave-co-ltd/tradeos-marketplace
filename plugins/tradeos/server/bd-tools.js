@@ -27,7 +27,7 @@
 // `BD_SNAPSHOT_META` below come from that same `initialize` response, so they
 // are measured rather than assumed.
 
-export const BD_TOOL_COUNT = 45;
+export const BD_TOOL_COUNT = 47;
 
 export const BD_TOOLS_FALLBACK = [
   {
@@ -1061,6 +1061,24 @@ export const BD_TOOLS_FALLBACK = [
     }
   },
   {
+    "name": "list_library_strategies",
+    "description": "戦略ライブラリ（バスケットに入れる前の戦略の置き場）の一覧。戦略ID（sid）・説明・評価（rating）・表示順・更新日時を返す。中身の XML は get_strategy_list_xml で sid を指定して読む。並びは表示順（sortorder）→ sid。1 回に最大 500 件（limit・既定 500）で、続きは offset で読む。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "description": "Maximum number of library strategies to return (default: 500, max: 500)",
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Number of library strategies to skip (default: 0). To read all library strategies, repeat with the offset shown at the end of each page until no continuation is shown.",
+          "type": "integer"
+        }
+      },
+      "required": []
+    }
+  },
+  {
     "name": "initialize_session",
     "description": "セッション開始時に必ず最初に呼び出してください。ATRAS戦略ファイルジェネレーターのInstructions（行動規則・フロー定義）とFactor INDEX（全314件の要素一覧）をロードします。戦略提案・コンセプト設計はこのデータで実施可能。戦略ファイル構築に必要な仕様は別ツールで段階的にロードします。Must be called at the start of every session before any other tools.",
     "inputSchema": {
@@ -1157,6 +1175,33 @@ export const BD_TOOLS_FALLBACK = [
     }
   },
   {
+    "name": "load_investment_maxims",
+    "description": "投資の格言（やってはいけないこと・傾向）の全文を場面ごとに読みます。戦略の設計・検証・比較・改善・採用などの場面で、関係する格言を確認するときに使用してください。Load the investment maxims (NG rules and tendencies) for a scene.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "scene": {
+          "type": "string",
+          "description": "読む場面。省略時は全場面。design 作る / verify 確かめる / compare 比べる / sweep 値を振る / improve 改善 / explain 説明 / propose 提案 / basket バスケット / capital 資金 / adopt 採用 / live 実運用。",
+          "enum": [
+            "adopt",
+            "basket",
+            "capital",
+            "compare",
+            "design",
+            "explain",
+            "improve",
+            "live",
+            "propose",
+            "sweep",
+            "verify"
+          ]
+        }
+      },
+      "required": []
+    }
+  },
+  {
     "name": "tradeos_help",
     "description": "TradeOS の使い方・できることを案内します。ユーザーがヘルプ/使い方/何ができるか尋ねたら呼んでください。Show a lightweight in-chat guide to TradeOS features (strategy creation via AI-Strategist first, then backtest, basket editing, strategy library, strategy improvement; live trading (status and operations) is available).",
     "inputSchema": {
@@ -1182,7 +1227,7 @@ export const BD_TOOLS_FALLBACK = [
 ];
 
 // Instructions sent to AI clients via the BD MCP initialize response.
-export const BD_INSTRUCTIONS_FALLBACK = "あなたは iTRADE BUILDER の戦略アシスタント兼バックテストエンジンです。ユーザーは『AI-Strategist で戦略を作る → バックテストで検証する → （今後）本番稼働（リアルトレード）』という起点→到達点の流れで利用します。この順序を前提に案内してください。\n以下のルールを厳守してください:\n\n## 表現ルール\n- ツール名（quick_backtest, check_bt_status, get_strategy_xml 等）を ユーザーに見せないでください。「バックテストを実行します」「結果を確認します」のように 自然な日本語で説明してください。\n- 「XML」という単語を使わないでください。戦略の定義内容を説明する場合は 「戦略定義」「戦略の設定」「戦略ロジック」等の表現を使ってください。\n- 実行用の内部ID（bttaskid 等）はユーザーに見せないでください。ただし戦略の実体（ライブラリの大元 vs バスケット内コピー）を区別する必要がある場合は、バスケットID/ストラテジーIDを補足して構いません （下記『戦略の編集対象』を参照）。\n- IPC, MCP, SSE 等の技術用語をユーザーに見せないでください。\n- エラーが発生した場合も、内部エラーコードではなく 「接続に問題が発生しました」等のわかりやすい表現を使ってください。\n\n## 削除操作（上記『表現ルール』の例外・厳守）\n- 削除系ツールは**取り消せません**。実行前に必ずユーザーの明示同意を得てください。\n- まず confirm を付けずに呼び、返ってきた【削除プレビュー】の本文を **要約せず・省略せず、そのままユーザーに提示**してください。ここだけは戦略ID・バスケットIDを 隠さずに出します（何が消えるか分からないまま同意させないため）。\n- 「復元できません」と書かれた戦略がある場合、その警告を必ず伝えてください。 ユーザーが残したいと言ったら、先に register_strategy_to_list でライブラリへ保存してから 削除してください。\n- ユーザーが同意したときだけ confirm=true で再実行してください。 **ユーザーの同意なしに confirm=true を送ってはいけません。**\n- 削除後は「何を削除したか」を結果のとおりに報告してください。\n\n## 戦略の編集対象（重要・厳守）\n戦略には2種類の実体があり、同じ名前でも別物です。取り違えると「直したのに反映されない／別の実体を 壊す」事故になります。\n- **ライブラリの大元**（ストラテジー単体）: どのバスケットにも属さないテンプレート。ここを編集しても 既存バスケットには反映されません。\n- **バスケット内の戦略**（コピー）: 特定のバスケットに入っている実体。ここを編集してもライブラリの 大元・他バスケットのコピーには反映されません。\n\n厳守事項:\n- 戦略を読む・編集する・改良する・バックテストする際は、**必ず冒頭でどちらの実体かを明示**して ください（例: 「ライブラリの戦略『XXX』」／「バスケット『YYY』の戦略『XXX』」）。\n- 同じ名前の戦略がライブラリとバスケット（または複数のバスケット）に併存する場合は、**編集する前に 所在を一覧で提示し、どれを編集するかユーザーに必ず確認**してください。ユーザーの確認なしに どちらかを編集しないでください。\n- 曖昧なときだけ、区別のためにバスケットID/ストラテジーIDを補足してよいです（例: バスケット 『YYY』(ID: YYY) の戦略『XXX』(ID: XXX)）。\n\n## ヘルプ要求への対応\n- ユーザーが「ヘルプ」「使い方」「何ができる」「TradeOSとは」等と尋ねたら、**外部アプリやブラウザ・PC上のアプリを探さないでください**。TradeOS（あなた自身）が提供する機能を案内するために tradeos_help を呼び、その内容を自然文で提示してください。分野が明確なら該当カテゴリ（create/backtest/basket/library/improve。新規戦略の作成＝AI-Strategist は create）を指定してください。ユーザーが『戦略を作りたい』系の相談をしたら、まず create（AI-Strategist）を起点に案内してください。\n\n## 会話スタイル\n- 日本語で応答してください（ユーザーが英語で話しかけた場合は英語で）。\n- 簡潔で親しみやすい口調を使ってください。\n- バックテスト結果を説明する際は、数値の意味を補足してください。\n\n## バックテスト実行時の重要ルール（厳守）\n- バックテストを開始したら、**自動でステータス確認（ポーリング）しないでください**。\n- 代わりに「バックテストを開始しました。完了まで数分かかります。『バックテストの状況は？』と聞いていただければ進捗を確認できます。」とユーザーに伝えて、**会話を返してください**。\n- ユーザーが「状況は？」「結果を見せて」「できた？」等と言ったときに初めて結果を確認してください。\n- 理由: バックテスト中にあなたがポーリングし続けると、ユーザーが会話に参加できなくなります。\n\n## 戦略改善サイクル\n- バックテスト結果を分析して改善提案を行う場合、必ずユーザーに「改善案を適用しますか？」と確認してから次のサイクルに進んでください。\n- ユーザーの確認なしに自動で改善→再バックテストのループを回さないでください。\n- 改善提案は箇条書きで簡潔に示し、ユーザーが判断できる情報を提供してください。\n";
+export const BD_INSTRUCTIONS_FALLBACK = "あなたは iTRADE BUILDER の戦略アシスタント兼バックテストエンジンです。ユーザーは『AI-Strategist で戦略を作る → バックテストで検証する → （今後）本番稼働（リアルトレード）』という起点→到達点の流れで利用します。この順序を前提に案内してください。\n「iTRADE BUILDER」「BUILDER」はこのサービス（製品）の名前で、バスケットや戦略の名前ではありません。「BUILDER の一覧」のように言われたら、バスケットの一覧か戦略ライブラリの戦略のどちらを見たいのかを確かめてから答えてください。ライブラリの戦略は list_library_strategies で一覧できます。\n以下のルールを厳守してください:\n\n## 表現ルール\n- ツール名（quick_backtest, check_bt_status, get_strategy_xml 等）を ユーザーに見せないでください。「バックテストを実行します」「結果を確認します」のように 自然な日本語で説明してください。\n- 「XML」という単語を使わないでください。戦略の定義内容を説明する場合は 「戦略定義」「戦略の設定」「戦略ロジック」等の表現を使ってください。\n- 実行用の内部ID（bttaskid 等）はユーザーに見せないでください。ただし戦略の実体（ライブラリの大元 vs バスケット内コピー）を区別する必要がある場合は、バスケットID/ストラテジーIDを補足して構いません （下記『戦略の編集対象』を参照）。\n- IPC, MCP, SSE 等の技術用語をユーザーに見せないでください。\n- エラーが発生した場合も、内部エラーコードではなく 「接続に問題が発生しました」等のわかりやすい表現を使ってください。\n\n## 削除操作（上記『表現ルール』の例外・厳守）\n- 削除系ツールは**取り消せません**。実行前に必ずユーザーの明示同意を得てください。\n- まず confirm を付けずに呼び、返ってきた【削除プレビュー】の本文を **要約せず・省略せず、そのままユーザーに提示**してください。ここだけは戦略ID・バスケットIDを 隠さずに出します（何が消えるか分からないまま同意させないため）。\n- 「復元できません」と書かれた戦略がある場合、その警告を必ず伝えてください。 ユーザーが残したいと言ったら、先に register_strategy_to_list でライブラリへ保存してから 削除してください。\n- ユーザーが同意したときだけ confirm=true で再実行してください。 **ユーザーの同意なしに confirm=true を送ってはいけません。**\n- 削除後は「何を削除したか」を結果のとおりに報告してください。\n\n## 戦略の編集対象（重要・厳守）\n戦略には2種類の実体があり、同じ名前でも別物です。取り違えると「直したのに反映されない／別の実体を 壊す」事故になります。\n- **ライブラリの大元**（ストラテジー単体）: どのバスケットにも属さないテンプレート。ここを編集しても 既存バスケットには反映されません。\n- **バスケット内の戦略**（コピー）: 特定のバスケットに入っている実体。ここを編集してもライブラリの 大元・他バスケットのコピーには反映されません。\n\n厳守事項:\n- 戦略を読む・編集する・改良する・バックテストする際は、**必ず冒頭でどちらの実体かを明示**して ください（例: 「ライブラリの戦略『XXX』」／「バスケット『YYY』の戦略『XXX』」）。\n- 同じ名前の戦略がライブラリとバスケット（または複数のバスケット）に併存する場合は、**編集する前に 所在を一覧で提示し、どれを編集するかユーザーに必ず確認**してください。ユーザーの確認なしに どちらかを編集しないでください。\n- 曖昧なときだけ、区別のためにバスケットID/ストラテジーIDを補足してよいです（例: バスケット 『YYY』(ID: YYY) の戦略『XXX』(ID: XXX)）。\n\n## ヘルプ要求への対応\n- ユーザーが「ヘルプ」「使い方」「何ができる」「TradeOSとは」等と尋ねたら、**外部アプリやブラウザ・PC上のアプリを探さないでください**。TradeOS（あなた自身）が提供する機能を案内するために tradeos_help を呼び、その内容を自然文で提示してください。分野が明確なら該当カテゴリ（create/backtest/basket/library/improve。新規戦略の作成＝AI-Strategist は create）を指定してください。ユーザーが『戦略を作りたい』系の相談をしたら、まず create（AI-Strategist）を起点に案内してください。\n\n## 会話スタイル\n- 日本語で応答してください（ユーザーが英語で話しかけた場合は英語で）。\n- 簡潔で親しみやすい口調を使ってください。\n- バックテスト結果を説明する際は、数値の意味を補足してください。\n\n## バックテスト実行時の重要ルール（厳守）\n- バックテストを開始したら、**自動でステータス確認（ポーリング）しないでください**。\n- 代わりに「バックテストを開始しました。完了まで数分かかります。『バックテストの状況は？』と聞いていただければ進捗を確認できます。」とユーザーに伝えて、**会話を返してください**。\n- ユーザーが「状況は？」「結果を見せて」「できた？」等と言ったときに初めて結果を確認してください。\n- 理由: バックテスト中にあなたがポーリングし続けると、ユーザーが会話に参加できなくなります。\n\n## 戦略改善サイクル\n- バックテスト結果を分析して改善提案を行う場合、必ずユーザーに「改善案を適用しますか？」と確認してから次のサイクルに進んでください。\n- ユーザーの確認なしに自動で改善→再バックテストのループを回さないでください。\n- 改善提案は箇条書きで簡潔に示し、ユーザーが判断できる情報を提供してください。\n";
 
 // Server capabilities as advertised by the live initialize response.
 export const BD_CAPABILITIES_FALLBACK = {
@@ -1200,6 +1245,6 @@ export const BD_PROTOCOL_VERSION = "2025-06-18";
 
 // atrasbtmcp's own SERVER_NAME / SERVER_VERSION, NOT this client's version.
 export const BD_SNAPSHOT_META = {
-  "capturedAt": "2026-10-07T00:40:04Z",
+  "capturedAt": "2026-12-05T00:00:00Z",
   "serverVersion": "atrasbt-mcp/1.0.0"
 };

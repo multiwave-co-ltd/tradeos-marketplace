@@ -117,8 +117,7 @@ export function createHandshake(ctx) {
     return bdTools.BD_PROTOCOL_VERSION;
   }
 
-  function handleInitialize(msg) {
-    if (!noKeyOidc()) return false; // pass-through（既存 index.js の initialize 経路に委ねる）
+  function answerInitializeLocally(msg) {
     const requested = msg && msg.params && msg.params.protocolVersion;
     emit(
       ok(msg, {
@@ -128,6 +127,11 @@ export function createHandshake(ctx) {
         instructions: bdTools.BD_INSTRUCTIONS_FALLBACK,
       }),
     );
+  }
+
+  function handleInitialize(msg) {
+    if (!noKeyOidc()) return false; // pass-through（既存 index.js の initialize 経路に委ねる）
+    answerInitializeLocally(msg);
     return true;
   }
 
@@ -221,5 +225,6 @@ export function createHandshake(ctx) {
     return false;
   }
 
-  return { tryHandle };
+  // 0.8.2: index.js uses this when a keyed `initialize` could not reach BD.
+  return { tryHandle, answerInitializeLocally };
 }

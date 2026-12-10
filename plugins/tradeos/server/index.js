@@ -1459,6 +1459,14 @@ function isRtToolCall(msg) {
 // from the pre-await. Including `initialize` would replay the very handshake we
 // are forwarding (two BD sessions); including the local tools would make
 // `tradeos_login` itself unreachable while logged out.
+// 0.8.2: "BD did not answer at all" — status 0 (sendTo's network error /
+// deadline; also the ensureApiKey catch, hence the TRANSPORT kind check) or a
+// front-proxy 502/503/504. Never 401/403/404/other 4xx/500.
+function isBdUnreachable(res) {
+  return !!res && !!res.failure && res.failure.kind === 'TRANSPORT'
+    && (res.status === 0 || res.status === 502 || res.status === 503 || res.status === 504);
+}
+
 function skipsPreAwait(msg) {
   if (msg.method === 'initialize' || msg.method === 'notifications/initialized') return true;
   if (msg.method === 'tools/call' && localTools.LOCAL_TOOL_NAMES.includes(msg.params?.name)) return true;
@@ -1978,6 +1986,18 @@ if (SETUP_MODE) {
       }
 
       const res = await sendTo(UPSTREAMS.bd, msg);
+
+      // 0.8.2: a keyed `initialize` that could not REACH BD (network failure /
+      // timeout = status 0, or a front-proxy 502/503/504) is answered from the
+      // same local copy as the no-key case instead of -32603. BD is deliberately
+      // NOT marked initialized: the next tools/list or tools/call runs
+      // ensureUpstreamInit and relays normally once BD is reachable.
+      if (msg.method === 'initialize' && msg.id !== undefined && !res.messages.length
+          && isBdUnreachable(res)) {
+        process.stderr.write(`${LOG} BD unreachable at initialize (${res.failure.detail}) — answering from the local copy\n`);
+        handshake.answerInitializeLocally(msg);
+        return;
+      }
       emitAll(res.messages);
 
       // 🔴 D-14 / A-34: a pass-through `initialize` that came back 200 means BD

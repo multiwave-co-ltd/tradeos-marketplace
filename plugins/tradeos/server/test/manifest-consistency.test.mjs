@@ -13,7 +13,7 @@
 //     (SAC 指摘②: a value in argv is readable via `ps` by any local user;
 //     env vars are not) — the credential-resolution chain `index.js` relies
 //     on treats this env pair as the primary source, argv as fallback only
-//   - the tool-count arithmetic (BD 45 + RT 9 + local 3 = 57) that the docs
+//   - the tool-count arithmetic (BD 47 + RT 9 + local 3 = 59) that the docs
 //     (root README.md) now advertise
 
 import { test } from 'node:test';
@@ -83,11 +83,11 @@ test('.mcp.json passes both userConfig credentials through env (SAC 指摘②)',
   assert.equal(env.TRADEOS_PASSWORD, '${user_config.tradeos_password}');
 });
 
-test('tool-count arithmetic matches what the docs advertise (BD 45 + RT 9 + local 3 = 57)', () => {
-  assert.equal(BD_TOOL_COUNT, 45);
+test('tool-count arithmetic matches what the docs advertise (BD 47 + RT 9 + local 3 = 59)', () => {
+  assert.equal(BD_TOOL_COUNT, 47);
   assert.equal(RT_TOOLS_FALLBACK.length, 9);
   assert.equal(LOCAL_TOOL_NAMES.length, 3);
-  assert.equal(BD_TOOL_COUNT + RT_TOOLS_FALLBACK.length + LOCAL_TOOL_NAMES.length, 57);
+  assert.equal(BD_TOOL_COUNT + RT_TOOLS_FALLBACK.length + LOCAL_TOOL_NAMES.length, 59);
 });
 
 test('local tool names are exactly the 3 auth tools', () => {
@@ -97,11 +97,11 @@ test('local tool names are exactly the 3 auth tools', () => {
   );
 });
 
-// 0.5.0: the write leg (RT-RW) is 15 tools, so the full surface is 57 + 15 = 72,
+// 0.5.0: the write leg (RT-RW) is 15 tools, so the full surface is 59 + 15 = 74,
 // and the plugin description must no longer say "参照まで" (read-only).
-test('0.5.0: RT-RW is 15 tools (57 + 15 = 72) and descriptions no longer claim read-only', () => {
+test('0.5.0: RT-RW is 15 tools (59 + 15 = 74) and descriptions no longer claim read-only', () => {
   assert.equal(RT_RW_TOOLS.length, 15);
-  assert.equal(BD_TOOL_COUNT + RT_TOOLS_FALLBACK.length + LOCAL_TOOL_NAMES.length + RT_RW_TOOLS.length, 72);
+  assert.equal(BD_TOOL_COUNT + RT_TOOLS_FALLBACK.length + LOCAL_TOOL_NAMES.length + RT_RW_TOOLS.length, 74);
   for (const d of [pluginJson.description, marketplaceJson.plugins[0].description]) {
     assert.ok(!d.includes('参照まで'), d);
     assert.ok(d.includes('取引の操作'), d);

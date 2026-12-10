@@ -58,7 +58,8 @@ function converse({ home, env = {}, messages, timeoutMs = 15_000 }) {
       child.kill('SIGKILL');
       reject(new Error(`timed out\nstdout: ${out}\nstderr: ${err}`));
     }, timeoutMs);
-    const replies = () => out.split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    // 0.8.2: tools/list is now > 64KB, so stdout can arrive mid-line — only parse complete lines.
+    const replies = () => out.split('\n').slice(0, -1).filter(Boolean).map((l) => JSON.parse(l));
     const finish = () => {
       clearTimeout(timer);
       child.kill('SIGTERM');
