@@ -10,7 +10,7 @@
 <br/>
 
 [![Claude Code](https://img.shields.io/badge/Claude_Code-plugin-6C5CE7?style=for-the-badge)](https://code.claude.com/docs/en/plugins)
-[![Version](https://img.shields.io/badge/version-0.5.1-blue?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace)
+[![Version](https://img.shields.io/badge/version-0.5.2-blue?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace)
 [![Tools](https://img.shields.io/badge/MCP-45_BT_+_9_RT_+_3_auth_+_1_prompt-orange?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace/tree/main/plugins/tradeos)
 [![Platform](https://img.shields.io/badge/platform-macOS_·_Linux_·_Windows-informational?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace)
 [![License](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)](https://github.com/multiwave-co-ltd/tradeos-marketplace/blob/main/LICENSE)
@@ -133,6 +133,7 @@ MCP プロキシは **Node.js 標準ライブラリのみ**で書かれ、依存
 
 | 版 | 内容 |
 |----|------|
+| 0.5.2 | 従来方式の鍵がある PC で TradeOS ログインへ切り替える手順の案内を、実際の流れ（ご自身のターミナルで `--setup` を実行し、完了後に再起動）に合わせて修正・ログイン前の確認画面などの文面を、お客様向けの言い方に修正 |
 | 0.5.1 | バックテスト側に戦略ライブラリ一覧・投資の格言の読み込みを追加（59 ツール）・リアルトレードの参照にページ送り（limit / offset）と種別の絞り込み（real / SIM / FWD / all・既定は real）・OAuth の状態を「最後に承認した日時」で表示・バックテスト側に届かなくても起動時に「接続できない」と出さない |
 | 0.5.0 | **リアルトレードの取引操作に対応**（緊急停止・注文の取消・手仕舞い・資金の調整・バスケットの本番送信など 15 ツール。TradeOS ログインで、許可のある口座のみ） |
 | 0.4.0 | **TradeOS ログインでもリアルトレードを利用可能**（ログイン時にリアルトレードの鍵も取得）・**新しい接続先**（TradeOS ログイン時はバックテスト・リアルトレードとも新しいサーバーへ接続。従来方式の接続先は変わりません） |

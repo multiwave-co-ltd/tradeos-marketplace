@@ -97,8 +97,8 @@ test('block.consequences ③ vs ③\' depends on canReturnToLegacy', () => {
 test('block.consequences always includes the ① rt_* clause (0.7.0: RT is available with TradeOS login)', () => {
   for (const canReturnToLegacy of [true, false]) {
     const text = guidance('block.consequences', 'mcp', { canReturnToLegacy });
-    assert.match(text, /rt_\*/);
-    assert.match(text, /リアルトレード（`rt_\*`）も利用できます/);
+    assert.doesNotMatch(text, /rt_\*/, "internal tool prefix is not shown to users");
+    assert.match(text, /リアルトレードも利用できます/);
     assert.doesNotMatch(text, /従来方式でのみ利用可/, 'the 0.6.0 wording is retired');
   }
 });

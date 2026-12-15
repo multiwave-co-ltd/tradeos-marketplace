@@ -64,7 +64,7 @@ function sanitizeIdentityLabel(raw) {
 const CASE_TEXT = {
   'case.0': () =>
     'TradeOS のアカウントをまだお持ちでない場合は、tradeos.tokyo でアカウントを登録してください' +
-    '（Keycloak のログイン画面からは新規登録できません）。',
+    '（ログイン画面からは新規登録できません）。',
 
   'case.1': (surface) =>
     surface === 'tty'
@@ -72,8 +72,8 @@ const CASE_TEXT = {
       : '`tradeos_login` を実行してください。',
 
   'case.2': () =>
-    'パスワードを変更した場合、TradeOS ログインは影響を受けません（サーバー側の access token / 鍵は' +
-    'パスワードに依存しません）。従来方式の場合は、次回の鍵取得が401になった時点で自動的に再発行され' +
+    'パスワードを変更した場合、TradeOS ログインは影響を受けません（サーバー側の鍵は' +
+    'パスワードに依存しません）。従来方式の場合は、鍵が使えなくなったことを検出した時点で自動的に再発行され' +
     'ます。自動再発行が失敗する場合は設定画面でパスワードを更新してください。',
 
   'case.3': () =>
@@ -83,8 +83,8 @@ const CASE_TEXT = {
 
   'case.4': () =>
     'ログアウトすると、この端末に保存されている鍵は使われなくなります。' +
-    '🔴 Phase 0 では、クライアント側からサーバー上の鍵を失効させる手段はありません。' +
-    '端末を紛失・譲渡した場合は MultiWave へご連絡ください（`tradeos_revoke_key` は Phase 0.1 で提供予定です）。',
+    '現在、この端末からサーバー上の鍵を失効させる操作はありません。' +
+    '端末を紛失・譲渡した場合は MultiWave へご連絡ください。',
 
   'case.4p': () =>
     '鍵は発行されましたがこの端末への保存に失敗しました。次回ログイン時に一覧から選び直してください。',
@@ -146,7 +146,7 @@ const CASE_TEXT = {
 
   'case.10': () =>
     'ログアウトしました。進行中だった鍵の発行は完了しても保存されず、次回ログイン時にその鍵を置き換' +
-    'えます（今回発行された鍵はサーバー側に残ります。Phase 0 では失効させられません）。',
+    'えます（今回発行された鍵はサーバー側に残り、現在は失効させられません）。',
 
   'case.11': () =>
     'ログアウトしました。ただし他のウィンドウで進行中のログイン処理を止められなかった可能性があります。' +
@@ -194,7 +194,7 @@ const ENTRY_TEXT = {
       text +=
         surface === 'tty'
           ? ' TradeOS ログインへ切り替えるには `--setup` を実行してください。'
-          : ' TradeOS ログインへ切り替えるには `--setup`（Claude Code では `/tradeos-setup`）を実行してください。';
+          : ' TradeOS ログインへ切り替えるには、ご自身のターミナルで `--setup` を実行してください（手順は Claude Code の `/tradeos-setup` で確認できます）。';
     }
     return text;
   },
@@ -208,12 +208,16 @@ const ENTRY_TEXT = {
 
 const BLOCK_TEXT = {
   'block.legacyCacheLogin': () =>
-    '従来方式の鍵で動作中です。TradeOS ログインへ切り替えるには、Claude Code では `/tradeos-setup`' +
-    '（= `node <plugin>/server/index.js --setup`）を実行してください。',
+    '従来方式の鍵で動作中のため、このチャットからは TradeOS ログインに切り替えられません。' +
+    '切り替えるには、Claude の外でご自身のターミナルを開き、次のコマンドを実行してください: ' +
+    '`node "<プラグインの server/index.js のパス>" --setup`' +
+    '（パスは `~/.claude/plugins/` の下にある tradeos のフォルダの中の `server/index.js` です。分からなければ Claude に' +
+    '「--setup のコマンドを教えて」と頼んでください）。ターミナルに「TradeOS ログインへの切替が完了しました」と' +
+    '表示されたら、Claude Code を再起動してください。',
 
   'block.legacyCacheLogout': () =>
-    '従来方式の鍵で動作中のため、ログアウト操作はキャッシュに影響しません。TradeOS ログインへ切り替え' +
-    'るには `/tradeos-setup` を実行してください。',
+    '従来方式の鍵で動作中のため、ログアウト操作は鍵に影響しません。TradeOS ログインへ切り替え' +
+    'るには、ご自身のターミナルで `--setup` を実行してください（手順は `/tradeos-setup` で確認できます）。',
 
   'block.keep401': () =>
     'このアカウントには資格情報が設定されていないため、鍵の自動再発行はできません。設定画面でユーザー' +
@@ -230,19 +234,18 @@ const BLOCK_TEXT = {
   // time, so logout is a structural no-op; explain that instead.
   'block.legacyCredentialsLogout': () =>
     '従来方式（ユーザー名・パスワード）で動作中です。この鍵は設定された資格情報から都度導出されるため、' +
-    'ログアウトで破棄できるキャッシュはありません。TradeOS ログインへ切り替えるには `/tradeos-setup` を' +
-    '実行してください。',
+    'ログアウトで破棄できるものはありません。TradeOS ログインを使うには、設定画面' +
+    '（Claude Desktop は拡張機能の「Configure」、Claude Code は `/plugin`）でユーザー名とパスワードの2欄を' +
+    '空にして、再起動してください。',
 
   // §6.4 detail below
   'block.consequences': (surface, params = {}) => buildConsequences(surface, params),
 
   'block.confirmContinue': (surface) =>
     surface === 'tty'
-      ? '上記の内容を確認し、続行してよければ y、中止する場合は N を入力してください。' +
-        ' 🔴 上記の内容はそのまま（要約せず）表示してください。'
-      : '続行するには、上記の内容をそのまま（要約・整形せず）ユーザーに提示し、明示的な同意を得たうえで' +
-        ' `tradeos_login` を `{confirm:true}` を付けて再実行してください。ユーザーの同意なしに' +
-        ' `confirm:true` を送ってはいけません。',
+      ? '上記の内容を確認し、続行してよければ y、中止する場合は N を入力してください。'
+      : '続行してよいか、上記の内容をご確認のうえお知らせください。同意をいただいた場合に限り、' +
+        '`tradeos_login` を `{confirm:true}` 付きで再実行します（同意なしには実行しません）。',
 
   'block.setupDone': () => 'TradeOS ログインへの切替が完了しました。次回起動から新しい鍵が使われます。',
 
@@ -288,30 +291,30 @@ function buildConsequences(surface, { canReturnToLegacy, legacyKeyPresent, ident
   // 「切替後は rt_* が使えない・従来方式でのみ利用可」は 0.6.0 のもの（訂正）。
   // ブロック数 32 は変えない（同じ block.consequences の ① を置き換えるだけ）。
   parts.push(
-    'TradeOS ログインではリアルトレード（`rt_*`）も利用できます。ログインの際にリアルトレードの鍵も取得します' +
+    'TradeOS ログインではリアルトレードも利用できます。ログインの際にリアルトレードの鍵も取得します' +
       '（リアルトレードの連携は TradeOS のアプリ一覧で行います。取得できなかった場合もバックテストはそのまま使えます）。'
   );
 
   // ② 常時
   parts.push(
     'TradeOS に登録した email が iTRADE の登録 email と一致しない場合は TradeOS 側の新しい作業領域' +
-      '（バスケットは空）になり、この操作は取り消せません（一致すれば移行完了〔D5〕まで409で止まります）。' +
-      '⚠️ D5 apply 後の配布でも起こりうる — D5 は email 突合で、別 email で signup した人・deferred 集合・' +
-      '保留者は移行されません。iTRADE を初めてお使いの場合はこのまま進めて問題ありません。'
+      '（バスケットは空）になり、この操作は取り消せません。メールアドレスが一致していても、従来のアカウントの' +
+      '移行が済むまではログインできないことがあります。移行の対象かどうか分からない場合は、進める前に' +
+      ' MultiWave へお問い合わせください。iTRADE を初めてお使いの場合は、このまま進めて問題ありません。'
   );
 
   // ③ / ③'
   if (canReturnToLegacy) {
     parts.push(
-      '従来方式に戻すには、TradeOS ログインで起動したあと `tradeos_logout`（`oidc-apikey` を削除・次回' +
-        '起動で従来方式の鍵に戻る）、または `--setup --legacy`（成功時に `oidc-apikey` を削除する）を' +
-        '実行してください。⚠️ D5 で同一 `username` に収斂した後は従来方式と TradeOS ログインが同じ上限2本' +
-        'の枠を使うので、往復すると相互に鍵を押し出します。'
+      '従来方式に戻すには、TradeOS ログインで起動したあと `tradeos_logout`（TradeOS ログインの鍵を削除し、' +
+        '次回起動で従来方式の鍵に戻ります）、または `--setup --legacy`（成功すると TradeOS ログインの鍵を削除します）を' +
+        '実行してください。⚠️ 従来方式と TradeOS ログインは同じ上限2本の枠を使うことがあり、' +
+        '行き来すると古いほうの鍵が使えなくなる場合があります。'
     );
   } else {
     parts.push(
-      '従来方式を使うには、Claude Desktop の設定画面で従来方式のユーザー名とパスワードを入力して再起動' +
-        'してください（plugin は `--setup --legacy`）。'
+      '従来方式を使うには、設定画面（Claude Desktop は拡張機能の「Configure」、Claude Code は `/plugin`）で' +
+        '従来方式のユーザー名とパスワードを入力して、再起動してください。'
     );
   }
 
@@ -358,8 +361,9 @@ const AUX_TEXT = {
   // (`--setup` / number entry); mcp keeps the tool-call framing.
   'aux.awaitReplaceHeader': (surface) =>
     surface === 'tty'
-      ? '各鍵の内容はそのまま（要約せず）表示しています。番号を入力して選ぶまでは何も送信されません。'
-      : '`key_id` は逐語で提示し、要約・整形・推測補完をせず、ユーザーが選ばない限り `replace_key_id` を送らないこと。',
+      ? '登録済みの鍵（番号を入力して選ぶまでは何も送信されません）:'
+      : '登録済みの鍵の一覧です。置き換える鍵をお選びください（鍵の ID は `key_id` です）。選んでいただくまで、' +
+        '`replace_key_id` を付けた再実行は行いません。',
   'aux.awaitReplaceConsequence':
     '選んだ鍵を使っている端末はその場で使えなくなります。取り消せません。誤って選んだ場合はその端末で再ログインすれば復旧できます。',
   'aux.awaitReplaceGrace': (surface, params) => {

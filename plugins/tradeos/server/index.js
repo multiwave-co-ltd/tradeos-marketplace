@@ -1595,9 +1595,9 @@ function printDevicePrompt(info) {
   // instead of explaining why no URL is shown.
   const urlLine = url != null
     ? `URL: ${url}\n`
-    : '確認 URL は表示できません（issuer と一致しないため）。`user_code` のみ表示します。\n';
+    : '確認用 URL は安全のため表示できません。コードのみ表示します。\n';
   process.stdout.write(
-    'ブラウザで以下の URL を開き、表示されたコードを入力してください（🔴 上記の URL / コードはそのまま（要約せず）表示しています）。\n'
+    'ブラウザで以下の URL を開き、表示されたコードを入力してください。\n'
     + urlLine
     + `コード: ${info.userCode}\n`
     + (info.expiresIn != null ? `有効期限: ${info.expiresIn} 秒\n` : '')

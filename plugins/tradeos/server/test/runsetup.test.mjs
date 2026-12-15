@@ -156,7 +156,7 @@ test("READY + 'y' reaches the (2') gate (offered-once protection, R-H86) and 'N'
   assert.equal(code, 0, `expected exit 0\nstdout: ${out}\nstderr: ${err}`);
   assert.match(out, /既にログイン済みです/);
   // 🔴 0.4.0（新 D-9）: 帰結文 ① は「切替後は RT が使えない」から「TradeOS ログインでも RT が使える」へ変わった。
-  assert.match(out, /TradeOS ログインではリアルトレード（`rt_\*`）も利用できます/, 'the consequences text (block.consequences) must appear verbatim');
+  assert.match(out, /TradeOS ログインではリアルトレードも利用できます/, 'the consequences text (block.consequences) must appear verbatim');
   assert.doesNotMatch(out, /切替後はリアルトレード/, 'the 0.3.0 "RT unavailable after switching" wording is retired');
   assert.equal(existsSync(path.join(home, '.tradeos', 'oidc-epoch')), false, 'prepare() must never have run');
 });

@@ -276,7 +276,7 @@ test('C1: AWAIT_REPLACE (C-2) message includes the verbatim consent copy, every 
 
   // 逐語規約文（W26: tty はこの surface 自身の affordance — 番号入力 — を指す。
   // `replace_key_id` は mcp 専用の文言なので tty 側には出ない）
-  assert.match(res.message, /そのまま（要約せず）表示/);
+  assert.match(res.message, /登録済みの鍵/);
   assert.match(res.message, /番号/);
   assert.doesNotMatch(res.message, /replace_key_id/, 'tty has no replace_key_id parameter to reference (W26)');
   // 番号付け（W21）
